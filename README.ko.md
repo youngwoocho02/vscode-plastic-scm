@@ -63,6 +63,8 @@ code --install-extension plastic-scm-diff-viewer.vsix
 | 설정 | 기본값 | 설명 |
 |---|---|---|
 | `plasticDiff.cmPath` | `cm` | `cm` CLI 실행 파일 경로 |
+| `plasticDiff.hidePureRenames` | `true` | 내용 변경 없는 Moved(순수 rename) 숨김 |
+| `plasticDiff.hideMetaFiles` | `true` | Unity `.meta` 변경 숨김 |
 | `plasticDiff.autoRefreshInterval` | `10000` | 자동 새로 고침 주기(ms). 새로 고침은 변경 목록만 갱신하고, 파일 내용은 diff를 열 때 가져온다. `0`이면 자동 새로 고침 비활성화. |
 
 ## 동작 원리
@@ -94,7 +96,8 @@ Plastic SCM은 **중앙집중형 VCS**다 — 히스토리는 워크스페이스
 ## 알려진 한계
 
 - **파일 diff 첫 오픈이 느릴 수 있음** — 원격 repository 기준 `cm cat`이 historical content를 가져오기 때문
-- **Phantom Changed 항목** — refresh 중 모든 파일을 base와 바이트 비교하지 않으므로 일부 checkout 흔적이 표시될 수 있음
+- **Phantom Changed 항목** — 기본 refresh는 base와 비교하지 않아 checkout 흔적이 보일 수 있음. SCM **Clear Identical from Pending**으로 head와 LF 정규화 후 동일한 Changed 텍스트 파일을 pending에서 지울 수 있음 (상태별 `undo`/`unco --all`, 이후 status로 검증)
+- **Plastic `.private` leftover** — update/merge 충돌로 생긴 `Foo.cs.private`, `Foo.cs.private.0` 및 `.meta`. SCM **Clear .private Leftovers**로 해당 언트랙드 파일만 삭제. 그 외 Private 파일은 건드리지 않음
 - **바이너리 파일** — UTF-8 문자열로 디코드되어 나타남. 비-텍스트 파일은 깨져 보일 수 있음
 - **멀티 루트 워크스페이스** — 탐지된 첫 Plastic 루트만 모니터링
 

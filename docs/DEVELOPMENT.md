@@ -127,7 +127,7 @@ Added는 originalUri가 없음(`undefined`), Deleted는 modifiedUri가 없음. �
 
 **원인**: Unity가 asset을 저장할 때 Plastic은 checkout을 자동으로 걸고, 이후 내용이 안 바뀌어도 Plastic은 그걸 `CH`(또는 `CO+CH`)로 보고. Plastic GUI도 동일한 목록을 보여주지만, 더블클릭하면 "no differences"가 뜨는 유명한 현상.
 
-**현재 처리**: refresh-time content 비교 필터는 제거했다. Refresh는 `cm status` 결과와 cheap filter만 사용하고, 실제 base content는 diff를 열 때만 lazy fetch한다.
+**현재 처리**: refresh-time content 비교 필터는 넣지 않는다. Refresh는 `cm status` 결과와 cheap filter만 사용하고, 실제 base content는 diff를 열 때만 lazy fetch한다. head와 동일한 Changed 텍스트 파일은 SCM **Clear Identical from Pending** 버튼이 비교한 뒤 상태 코드별로 `cm undo` / `cm unco --all`로 pending에서 지운다. **성공은 이후 status에 없는 경로만 센다** — `cm unco` exit 0은 checkout 없는 `CH`에서 no-op일 수 있다. `.asset` / `.prefab` 등 바이너리·YAML 에셋은 바이트 비교만. CO-only는 SCM 목록에서 숨기고 cleanup 대상에는 포함한다.
 
 Phantom CH는 목록에 남을 수 있지만, refresh 중 `cm cat` 폭증을 막는 쪽을 우선한다.
 
@@ -362,7 +362,7 @@ cm status 코드          →  ChangeStatus
 AD, CP                 →  Added
 CH, RP                 →  Changed
 CO+CH                  →  Changed  (checked out + 내용 변경)
-CO (단독)              →  (제외, 순수 checkout)
+CO (단독)              →  Changed + checkoutOnly (SCM 숨김, identical cleanup 대상)
 MV, LM                 →  Moved
 DE, LD                 →  Deleted
 PR, IG                 →  (제외, 노이즈)

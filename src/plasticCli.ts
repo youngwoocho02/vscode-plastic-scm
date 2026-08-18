@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChangeStatus, PlasticChange, PlasticWorkspaceInfo } from './types';
 import { parseStatusOutput } from './statusParser';
@@ -63,6 +64,24 @@ let _clearInProgress = 0;
 const _inflight = new Map<string, Promise<Buffer>>();
 const _diskWrites = new Set<Promise<void>>();
 
+/** Slash-normalized, lowercased path for leftover matching. */
+export function pathKey(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** Workspace-relative path with `/` separators — what `cm cat`/`undo`/`unco` expect. */
+export function toCmPath(workspaceRoot: string, filePath: string): string {
+  const root = path.resolve(workspaceRoot);
+  const abs = path.isAbsolute(filePath)
+    ? path.resolve(filePath)
+    : path.resolve(root, filePath);
+  const rel = path.relative(root, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return filePath.replace(/\\/g, '/');
+  }
+  return rel.replace(/\\/g, '/');
+}
+
 function normalizeCacheKeyPath(p: string): string {
   let s = p.replace(/\\/g, '/');
   if (s.length >= 2 && /^[A-Z]$/.test(s[0]) && s[1] === ':') {
@@ -98,42 +117,43 @@ export async function clearContentCache(): Promise<void> {
  * All `cm cat` calls in the extension should go through this.
  */
 async function catCached(cwd: string, filePath: string, ref: string): Promise<Buffer> {
-  const key = cacheKey(filePath, ref);
+  const cmPath = toCmPath(cwd, filePath);
+  const key = cacheKey(cmPath, ref);
   const hit = _contentCache.get(key);
   if (hit) {
-    log(`[cache] HIT  ${ref} ${filePath} (${hit.length}B)`);
+    log(`[cache] HIT  ${ref} ${cmPath} (${hit.length}B)`);
     return hit;
   }
 
   const pending = _inflight.get(key);
   if (pending) {
-    log(`[cache] WAIT ${ref} ${filePath} (joining in-flight)`);
+    log(`[cache] WAIT ${ref} ${cmPath} (joining in-flight)`);
     return pending;
   }
 
-  log(`[cache] MISS ${ref} ${filePath}`);
+  log(`[cache] MISS ${ref} ${cmPath}`);
   const generation = _cacheGeneration;
   const mayPopulateCache = _clearInProgress === 0;
   let promise!: Promise<Buffer>;
   promise = (async () => {
     try {
-      const diskHit = await readDiskContent(ref, filePath);
+      const diskHit = await readDiskContent(ref, cmPath);
       if (diskHit) {
         if (mayPopulateCache && _cacheGeneration === generation) {
           _contentCache.set(key, diskHit);
-          log(`[cache] DISK ${ref} ${filePath} (${diskHit.length}B, size=${_contentCache.size})`);
+          log(`[cache] DISK ${ref} ${cmPath} (${diskHit.length}B, size=${_contentCache.size})`);
         }
         return diskHit;
       }
 
-      const buf = await execBuffer(['cat', `${filePath}#${ref}`], cwd);
+      const buf = await execBuffer(['cat', `${cmPath}#${ref}`], cwd);
       if (mayPopulateCache && _cacheGeneration === generation) {
         _contentCache.set(key, buf);
-        const diskWrite = writeDiskContent(ref, filePath, buf)
-          .catch(e => log(`[cache] disk write failed ${ref} ${filePath}: ${e.message}`))
+        const diskWrite = writeDiskContent(ref, cmPath, buf)
+          .catch(e => log(`[cache] disk write failed ${ref} ${cmPath}: ${e.message}`))
           .finally(() => _diskWrites.delete(diskWrite));
         _diskWrites.add(diskWrite);
-        log(`[cache] STORE ${ref} ${filePath} (${buf.length}B, size=${_contentCache.size})`);
+        log(`[cache] STORE ${ref} ${cmPath} (${buf.length}B, size=${_contentCache.size})`);
       }
       return buf;
     } finally {
@@ -218,15 +238,29 @@ function exec(args: string[], cwd: string): Promise<string> {
   });
 }
 
+/** Run `cm` without throwing. Used when exit 0 can still be a no-op. */
+export async function tryCm(
+  args: string[],
+  cwd: string,
+): Promise<{ ok: boolean; stdout: string; error?: string }> {
+  try {
+    const stdout = await exec(args, cwd);
+    return { ok: true, stdout };
+  } catch (e: any) {
+    return { ok: false, stdout: '', error: e?.message ?? String(e) };
+  }
+}
+
 /** Raw stdout Buffer — for binary-safe comparison. */
 function execBuffer(args: string[], cwd: string): Promise<Buffer> {
   return enqueueCm(async () => {
     const tAcquired = Date.now();
     log(`[cm] start: ${args.join(' ')}`);
     try {
-      const out = (await execRaw(args, cwd, 'buffer')) as Buffer;
-      log(`[cm]   done: ${args[0]} in ${Date.now() - tAcquired}ms (${out.length}B)`);
-      return out;
+      const out = await execRaw(args, cwd, 'buffer');
+      const buf = Buffer.isBuffer(out) ? out : Buffer.from(String(out), 'utf8');
+      log(`[cm]   done: ${args[0]} in ${Date.now() - tAcquired}ms (${buf.length}B)`);
+      return buf;
     } catch (e: any) {
       log(`[cm]   FAIL: ${args[0]} in ${Date.now() - tAcquired}ms — ${e.message.slice(0, 120)}`);
       throw e;
@@ -264,9 +298,12 @@ export async function getPendingChangesRaw(cwd: string, baseCs: number): Promise
   }
 
   const { changes: parsed, stats } = parseStatusOutput(raw);
+  const checkoutOnly = parsed.filter(c => c.checkoutOnly).length;
+  const checkedOutChanged = parsed.filter(c => c.checkedOut && !c.checkoutOnly).length;
   log(
     `[status] parsed: ${stats.totalLines} lines, ` +
     `kept=${stats.kept} (A=${stats.byStatus[ChangeStatus.Added]} C=${stats.byStatus[ChangeStatus.Changed]} D=${stats.byStatus[ChangeStatus.Deleted]} M=${stats.byStatus[ChangeStatus.Moved]} P=${stats.byStatus[ChangeStatus.Private]}) ` +
+    `CO-only=${checkoutOnly} CO+CH=${checkedOutChanged} ` +
     `skip: dir=${stats.skippedDir} noise=${stats.skippedNoStatus} ` +
     `in ${Date.now() - tStart}ms`
   );
@@ -338,16 +375,123 @@ export async function undoPendingChange(cwd: string, change: PlasticChange): Pro
     throw new Error(`Cannot undo untracked file: ${change.path}`);
   }
 
-  await exec(['undo', change.path], cwd);
-  log(`[undo] reverted ${change.status} ${change.path}`);
+  const result = await undoPendingPaths(cwd, [change.path]);
+  if (result.failed.length > 0) {
+    throw new Error(result.failed[0].error);
+  }
+}
+
+/** Revert many pending paths with `cm undo`. */
+export async function undoPendingPaths(
+  cwd: string,
+  paths: string[],
+): Promise<{ undone: string[]; failed: Array<{ path: string; error: string }> }> {
+  const undone: string[] = [];
+  const failed: Array<{ path: string; error: string }> = [];
+  if (paths.length === 0) {
+    return { undone, failed };
+  }
+
+  const cmPaths = paths.map(p => toCmPath(cwd, p));
+  for (const chunk of chunkPathsByArgLength(cmPaths)) {
+    try {
+      await exec(['undo', ...chunk], cwd);
+      log(`[undo] batch ${chunk.length}`);
+      undone.push(...chunk);
+    } catch {
+      for (const filePath of chunk) {
+        try {
+          await exec(['undo', filePath], cwd);
+          log(`[undo] ${filePath}`);
+          undone.push(filePath);
+        } catch (err: any) {
+          failed.push({ path: filePath, error: err?.message ?? String(err) });
+          log(`[undo] FAIL ${filePath}: ${err?.message ?? err}`);
+        }
+      }
+    }
+  }
+
+  return { undone, failed };
+}
+
+const UNCO_ARG_BUDGET = 24000;
+
+export function chunkPathsByArgLength(paths: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const p of paths) {
+    const cost = p.length + 1;
+    if (current.length > 0 && used + cost > UNCO_ARG_BUDGET) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(p);
+    used += cost;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+async function uncoOrUndoPath(cwd: string, filePath: string): Promise<void> {
+  const cmPath = toCmPath(cwd, filePath);
+  try {
+    await exec(['unco', '--all', cmPath], cwd);
+    log(`[unco --all] ${cmPath}`);
+  } catch {
+    await exec(['undo', cmPath], cwd);
+    log(`[undo] fallback from unco --all: ${cmPath}`);
+  }
+}
+
+/** Drop identical-to-head pending files from Plastic (`cm unco --all`, `cm undo` fallback). */
+export async function uncoPendingPaths(
+  cwd: string,
+  paths: string[],
+): Promise<{ undone: string[]; failed: Array<{ path: string; error: string }> }> {
+  const undone: string[] = [];
+  const failed: Array<{ path: string; error: string }> = [];
+  if (paths.length === 0) {
+    return { undone, failed };
+  }
+
+  const cmPaths = paths.map(p => toCmPath(cwd, p));
+  for (const chunk of chunkPathsByArgLength(cmPaths)) {
+    try {
+      const out = await exec(['unco', '--all', ...chunk], cwd);
+      log(`[unco --all] batch ${chunk.length}${out.trim() ? ` — ${out.trim().slice(0, 200)}` : ''}`);
+      undone.push(...chunk);
+    } catch {
+      for (const filePath of chunk) {
+        try {
+          await uncoOrUndoPath(cwd, filePath);
+          undone.push(filePath);
+        } catch (err: any) {
+          failed.push({ path: filePath, error: err?.message ?? String(err) });
+          log(`[unco] FAIL ${filePath}: ${err?.message ?? err}`);
+        }
+      }
+    }
+  }
+
+  return { undone, failed };
 }
 
 // ---------- File content ----------
 
 /** Get file content at a specific revision (cached). */
+export async function getFileContentBuffer(cwd: string, filePath: string, ref: string): Promise<Buffer> {
+  return catCached(cwd, filePath, ref);
+}
+
+/** Get file content at a specific revision as UTF-8 text (cached). */
 export async function getFileContent(cwd: string, filePath: string, ref: string): Promise<string> {
   try {
-    const buf = await catCached(cwd, filePath, ref);
+    const buf = await getFileContentBuffer(cwd, filePath, ref);
     return buf.toString('utf8');
   } catch (e: any) {
     log(`cat ${filePath}#${ref} failed: ${e.message}`);

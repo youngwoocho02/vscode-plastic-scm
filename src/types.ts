@@ -17,6 +17,12 @@ export interface PlasticChange {
   oldPath?: string;
   /** For Moved entries — true when the move was accompanied by content changes (CH+MV, CO+CH+MV). */
   contentChanged?: boolean;
+  /** Raw Plastic status code, e.g. CH, CO, CO+CH. */
+  rawCode?: string;
+  /** Status includes CO. */
+  checkedOut?: boolean;
+  /** CO without CH/RP — checkout with no content change (identical to head). */
+  checkoutOnly?: boolean;
 }
 
 export interface PlasticWorkspaceInfo {

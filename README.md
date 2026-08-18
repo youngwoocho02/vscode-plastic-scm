@@ -63,6 +63,8 @@ Or build from source — see [Building](#building).
 | Setting | Default | Description |
 |---|---|---|
 | `plasticDiff.cmPath` | `cm` | Path to the `cm` CLI executable |
+| `plasticDiff.hidePureRenames` | `true` | Hide Moved entries with no content change |
+| `plasticDiff.hideMetaFiles` | `true` | Hide Unity `.meta` file changes |
 | `plasticDiff.autoRefreshInterval` | `10000` | Auto-refresh interval in ms. Refresh lists changes only; file content is fetched when a diff is opened. Set to `0` to disable auto-refresh. |
 
 ## How It Works
@@ -94,7 +96,8 @@ Concurrent calls for the same `path#ref` key are coalesced into a single in-flig
 ## Known Limitations
 
 - **First open of a file diff can be slow** on a remote repository because `cm cat` fetches historical content over the network.
-- **Phantom Changed entries** may appear because refresh no longer fetches every file to compare bytes with the base revision.
+- **Phantom Changed entries** may appear because refresh does not compare every file by default. Use **Clear Identical from Pending** to drop Changed text files that match head after LF normalization (`cm undo` / `cm unco --all` by status, verified with a later `cm status`).
+- **Plastic `.private` leftovers** (`Foo.cs.private`, `Foo.cs.private.0`, plus `.meta`) can appear after update/merge collisions. Use **Clear .private Leftovers** to delete those untracked files. Other Private/untracked files are left alone.
 - **Binary files** are rendered as UTF-8 decoded strings — non-text files may appear garbled.
 - **Multi-root workspaces** — only the first detected Plastic root is monitored.
 

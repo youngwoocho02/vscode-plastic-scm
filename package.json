@@ -2,7 +2,7 @@
   "name": "plastic-scm-diff-viewer",
   "displayName": "Plastic SCM Diff Viewer",
   "description": "Multi-file diff viewer for Plastic SCM (Unity Version Control) — view all changes in a single scrollable diff editor",
-  "version": "0.1.2",
+  "version": "0.1.11",
   "publisher": "fedtop",
   "license": "MIT",
   "repository": {
@@ -66,6 +66,18 @@
         "icon": "$(filter)"
       },
       {
+        "command": "plasticDiff.clearIdenticalPending",
+        "title": "Clear Identical from Pending",
+        "category": "Plastic SCM",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "plasticDiff.clearPrivateLeftovers",
+        "title": "Clear .private Leftovers",
+        "category": "Plastic SCM",
+        "icon": "$(trash)"
+      },
+      {
         "command": "plasticDiff.openFile",
         "title": "Open File",
         "category": "Plastic SCM",
@@ -121,6 +133,16 @@
           "when": "scmProvider == plastic"
         },
         {
+          "command": "plasticDiff.clearIdenticalPending",
+          "group": "navigation",
+          "when": "scmProvider == plastic"
+        },
+        {
+          "command": "plasticDiff.clearPrivateLeftovers",
+          "group": "navigation",
+          "when": "scmProvider == plastic"
+        },
+        {
           "command": "plasticDiff.refresh",
           "group": "navigation",
           "when": "scmProvider == plastic"
@@ -132,6 +154,19 @@
           "group": "inline@1",
           "when": "scmProvider == plastic",
           "icon": "$(diff-multiple)"
+        }
+      ],
+      "scm/resourceFolder/context": [
+        {
+          "command": "plasticDiff.revertChange",
+          "group": "inline@1",
+          "when": "scmProvider == plastic",
+          "icon": "$(discard)"
+        },
+        {
+          "command": "plasticDiff.revertChange",
+          "group": "1_modification",
+          "when": "scmProvider == plastic"
         }
       ],
       "scm/resourceState/context": [

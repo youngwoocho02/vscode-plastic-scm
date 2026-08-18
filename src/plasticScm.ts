@@ -8,9 +8,11 @@ import {
   getChangesetDiff,
   clearContentCache,
   logDiag,
-  undoPendingChange,
+  undoPendingPaths,
 } from './plasticCli';
 import { PlasticContentProvider } from './contentProvider';
+import { runIdenticalCleanup } from './identicalCleanup';
+import { runPrivateCleanup } from './privateCleanup';
 
 interface DiffUris {
   originalUri: vscode.Uri;
@@ -40,6 +42,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   private readonly contentProvider: PlasticContentProvider;
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private refreshInflight: Promise<void> | undefined;
+  private mutating = false;
   private changeByPath = new Map<string, PlasticChange>();
 
   private readonly _onDidChangeDecorations = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>();
@@ -47,6 +50,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   private readonly multiDiffSourceUri = vscode.Uri.parse('plastic-multi-diff:changes');
   private _multiDiffOpen = false;
   private lastOpenedMultiDiffFingerprint: string | undefined;
+  private lastRawChanges: PlasticChange[] = [];
 
   /** Most recent fetch result — reused by viewAllChanges.
    *  All fields are swapped together so viewAllChanges can never read
@@ -130,11 +134,13 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
           vscode.commands.executeCommand(r.command.command, ...(r.command.arguments ?? []));
         }
       }),
-      vscode.commands.registerCommand('plasticDiff.revertChange', (r: MultiDiffResourceState) => this.revertChange(r)),
+      vscode.commands.registerCommand('plasticDiff.revertChange', (...args: unknown[]) => this.revertChange(args)),
       vscode.commands.registerCommand('plasticDiff.copyPath', (r: MultiDiffResourceState) => {
         vscode.env.clipboard.writeText(r.resourceUri.fsPath);
       }),
       vscode.commands.registerCommand('plasticDiff.filterChanges', () => this.showFilterQuickPick()),
+      vscode.commands.registerCommand('plasticDiff.clearIdenticalPending', () => this.clearIdenticalPending()),
+      vscode.commands.registerCommand('plasticDiff.clearPrivateLeftovers', () => this.clearPrivateLeftovers()),
     );
 
     this.disposables.push(vscode.window.registerFileDecorationProvider(this));
@@ -196,7 +202,11 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   }
 
   /** Single-flight refresh — concurrent callers share the in-flight promise. */
-  async refresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter' = 'manual'): Promise<void> {
+  async refresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter' | 'cleanup' = 'manual'): Promise<void> {
+    if (this.mutating && trigger === 'auto') {
+      logDiag('[refresh] skip auto during pending mutation');
+      return;
+    }
     if (this.refreshInflight) {
       logDiag(`[refresh] join inflight (trigger=${trigger})`);
       return this.refreshInflight;
@@ -214,7 +224,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
 
   /** Refresh only lists pending changes. Historical file content is fetched lazily
    *  when VS Code asks for the original side of an opened diff. */
-  private async doRefresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter'): Promise<void> {
+  private async doRefresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter' | 'cleanup'): Promise<void> {
     const t0 = Date.now();
     try {
       const tInfoStart = Date.now();
@@ -226,6 +236,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       const tRawStart = Date.now();
       const raw = await getPendingChangesRaw(this.workspaceRoot, baseCs);
       logDiag(`[refresh] status: ${Date.now() - tRawStart}ms (${raw.length} items)`);
+      this.lastRawChanges = raw;
 
       const filtered = this.applyCheapFilters(raw);
       this.commitSnapshot(filtered, baseCs, branch);
@@ -292,7 +303,10 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
 
   private applyCheapFilters(changes: PlasticChange[]): PlasticChange[] {
     const cfg = vscode.workspace.getConfiguration('plasticDiff');
-    let result = changes;
+    let result = changes.filter(c => !c.checkoutOnly);
+    if (result.length !== changes.length) {
+      logDiag(`[refresh] checkout-only: ${result.length} kept, ${changes.length - result.length} hidden from SCM`);
+    }
 
     if (cfg.get<boolean>('hidePureRenames', true)) {
       const before = result.length;
@@ -446,25 +460,28 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     return vscode.window.tabGroups.activeTabGroup.activeTab?.label?.startsWith('Plastic SCM: Changes') === true;
   }
 
-  private async revertChange(resource: MultiDiffResourceState): Promise<void> {
-    const change = this.changeByPath.get(resource.resourceUri.fsPath);
-    if (!change || change.status === ChangeStatus.Private) {
+  private async revertChange(args: unknown[]): Promise<void> {
+    const targets = this.collectRevertTargets(args);
+    logDiag(`[scm] revert targets=${targets.length} seeds=${this.collectRevertSeeds(args).length}`);
+    if (targets.length === 0) {
       vscode.window.showErrorMessage('Plastic SCM: This change cannot be reverted from here.');
       return;
     }
 
-    const fileName = path.basename(change.path);
-    const isRestore = change.status === ChangeStatus.Deleted;
-    const message = isRestore
-      ? `Are you sure you want to restore '${fileName}'?`
-      : change.status === ChangeStatus.Added
-        ? `Are you sure you want to undo add for '${fileName}'?`
-        : `Are you sure you want to discard changes in '${fileName}'?`;
-    const confirm = isRestore
-      ? 'Restore File'
-      : change.status === ChangeStatus.Added
-        ? 'Undo Add'
-        : 'Discard File';
+    const folderLabel = this.revertFolderLabel(args, targets);
+    const isRestore = targets.length === 1 && targets[0].status === ChangeStatus.Deleted;
+    const isUndoAdd = targets.length === 1 && targets[0].status === ChangeStatus.Added;
+    const singleName = path.basename(targets[0].path);
+    const message = targets.length === 1
+      ? (isRestore
+        ? `Are you sure you want to restore '${singleName}'?`
+        : isUndoAdd
+          ? `Are you sure you want to undo add for '${singleName}'?`
+          : `Are you sure you want to discard changes in '${singleName}'?`)
+      : `Are you sure you want to discard ${targets.length} changes${folderLabel ? ` in '${folderLabel}'` : ''}?`;
+    const confirm = targets.length === 1
+      ? (isRestore ? 'Restore File' : isUndoAdd ? 'Undo Add' : 'Discard File')
+      : 'Discard All';
 
     const pick = await vscode.window.showWarningMessage(message, { modal: true }, confirm);
     if (pick !== confirm) {
@@ -472,9 +489,16 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     }
 
     try {
+      this.mutating = true;
+      if (this.refreshInflight) {
+        await this.refreshInflight;
+      }
       const prevSnapshotTime = this.lastSnapshot.time;
       const wasActiveMultiDiff = this.isPlasticMultiDiffActive();
-      await undoPendingChange(this.workspaceRoot, change);
+      const result = await undoPendingPaths(this.workspaceRoot, targets.map(c => c.path));
+      if (result.undone.length === 0 && result.failed.length > 0) {
+        throw new Error(result.failed[0].error);
+      }
       await this.refresh();
       if (this.lastSnapshot.time <= prevSnapshotTime) {
         vscode.window.showWarningMessage('Plastic SCM: Change was reverted, but refresh did not complete. Refresh once more.');
@@ -487,9 +511,100 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
           await this.closeOpenMultiDiffTabs();
         }
       }
+      if (result.failed.length > 0) {
+        vscode.window.showWarningMessage(
+          `Plastic SCM: Discarded ${result.undone.length} changes, ${result.failed.length} failed.`,
+        );
+      }
     } catch (err: any) {
-      vscode.window.showErrorMessage(`Plastic SCM: Failed to revert '${fileName}': ${err.message}`);
+      const label = folderLabel || path.basename(targets[0].path);
+      vscode.window.showErrorMessage(`Plastic SCM: Failed to revert '${label}': ${err.message}`);
+    } finally {
+      this.mutating = false;
     }
+  }
+
+  private revertFolderLabel(args: unknown[], targets: PlasticChange[]): string | undefined {
+    if (targets.length < 2) {
+      return undefined;
+    }
+    const seeds = this.collectRevertSeeds(args);
+    if (seeds.length === 1) {
+      return path.basename(seeds[0]);
+    }
+    return undefined;
+  }
+
+  private collectRevertSeeds(args: unknown[]): string[] {
+    const seeds: string[] = [];
+    const visit = (arg: unknown): void => {
+      if (!arg) {
+        return;
+      }
+      if (Array.isArray(arg)) {
+        arg.forEach(visit);
+        return;
+      }
+      const uri = this.asFileUri(arg);
+      if (uri) {
+        seeds.push(uri.fsPath);
+      }
+    };
+    args.forEach(visit);
+    return seeds;
+  }
+
+  private asFileUri(value: unknown): vscode.Uri | undefined {
+    if (value instanceof vscode.Uri) {
+      return value;
+    }
+    if (!value || typeof value !== 'object') {
+      return undefined;
+    }
+    const rec = value as { resourceUri?: unknown; uri?: unknown; fsPath?: unknown };
+    if (rec.resourceUri instanceof vscode.Uri) {
+      return rec.resourceUri;
+    }
+    if (rec.uri instanceof vscode.Uri) {
+      return rec.uri;
+    }
+    if (typeof rec.fsPath === 'string' && rec.fsPath.length > 0) {
+      return vscode.Uri.file(rec.fsPath);
+    }
+    return undefined;
+  }
+
+  private normalizeFsPath(p: string): string {
+    return path.resolve(this.absOf(p)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+
+  private isPathUnder(fileAbs: string, folderAbs: string): boolean {
+    const file = this.normalizeFsPath(fileAbs);
+    const folder = this.normalizeFsPath(folderAbs);
+    return file === folder || file.startsWith(`${folder}/`);
+  }
+
+  private collectRevertTargets(args: unknown[]): PlasticChange[] {
+    const seeds = this.collectRevertSeeds(args);
+    const pool = this.lastRawChanges.length > 0 ? this.lastRawChanges : this.lastSnapshot.changes;
+    const found = new Map<string, PlasticChange>();
+
+    const add = (change: PlasticChange): void => {
+      if (change.status === ChangeStatus.Private) {
+        return;
+      }
+      found.set(this.normalizeFsPath(change.path), change);
+    };
+
+    for (const seed of seeds) {
+      for (const change of pool) {
+        if (this.isPathUnder(this.absOf(change.path), seed)) {
+          add(change);
+        }
+      }
+    }
+
+    return [...found.values()];
   }
 
   /** Open Multi Diff Editor showing all pending changes. */
@@ -657,6 +772,150 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       case ChangeStatus.Deleted:
         return { badge: 'D', tooltip: 'Deleted', color: new vscode.ThemeColor('gitDecoration.deletedResourceForeground'), propagate: true };
     }
+  }
+
+  /** One-click: drop Changed files that match head. Success is status-verified. */
+  private async clearIdenticalPending(): Promise<void> {
+    let scannedCount = 0;
+    let identicalFound = 0;
+    let clearedCount = 0;
+    let leftoverCount = 0;
+    let failedSample = '';
+    let clearedSample = '';
+
+    this.mutating = true;
+    try {
+      if (this.refreshInflight) {
+        await this.refreshInflight;
+      }
+
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'Plastic SCM: clearing identical pending files…',
+          cancellable: false,
+        },
+        async progress => {
+          const info = await getWorkspaceInfo(this.workspaceRoot);
+          const baseCs = info?.changeset ?? 0;
+          const result = await runIdenticalCleanup(
+            this.workspaceRoot,
+            baseCs,
+            message => progress.report({ message }),
+          );
+          scannedCount = result.scannedCount;
+          identicalFound = result.identicalFound;
+          clearedCount = result.clearedCount;
+          leftoverCount = result.leftoverCount;
+          failedSample = result.failedSample;
+          clearedSample = result.clearedSample;
+
+          if (this.refreshInflight) {
+            await this.refreshInflight;
+          }
+          await this.refresh('cleanup');
+        },
+      );
+    } finally {
+      this.mutating = false;
+    }
+
+    if (scannedCount === 0) {
+      vscode.window.showInformationMessage('Plastic SCM: No Changed text files to compare.');
+      return;
+    }
+    if (identicalFound === 0) {
+      vscode.window.showInformationMessage(
+        `Plastic SCM: Scanned ${scannedCount} files — none identical to head.`,
+      );
+      return;
+    }
+    if (clearedCount === 0) {
+      vscode.window.showErrorMessage(
+        `Plastic SCM: Found ${identicalFound} identical files but none were removed from pending.` +
+        (failedSample ? ` ${failedSample}` : ''),
+      );
+      return;
+    }
+    const sample = clearedSample
+      ? ` (${clearedSample}${clearedCount > 1 ? `, +${clearedCount - 1}` : ''})`
+      : '';
+    const leftoverNote = leftoverCount > 0 ? ` ${leftoverCount} still pending.` : '';
+    vscode.window.showInformationMessage(
+      `Plastic SCM: Cleared ${clearedCount} identical files from pending${sample}.${leftoverNote}`,
+    );
+  }
+
+  /** One-click: delete Plastic `.private` / `.private.N` leftovers (and their .meta). */
+  private async clearPrivateLeftovers(): Promise<void> {
+    let scannedCount = 0;
+    let foundCount = 0;
+    let clearedCount = 0;
+    let leftoverCount = 0;
+    let failedSample = '';
+    let clearedSample = '';
+
+    this.mutating = true;
+    try {
+      if (this.refreshInflight) {
+        await this.refreshInflight;
+      }
+
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'Plastic SCM: deleting .private leftovers…',
+          cancellable: false,
+        },
+        async progress => {
+          const info = await getWorkspaceInfo(this.workspaceRoot);
+          const baseCs = info?.changeset ?? 0;
+          const result = await runPrivateCleanup(
+            this.workspaceRoot,
+            baseCs,
+            message => progress.report({ message }),
+          );
+          scannedCount = result.scannedCount;
+          foundCount = result.foundCount;
+          clearedCount = result.clearedCount;
+          leftoverCount = result.leftoverCount;
+          failedSample = result.failedSample;
+          clearedSample = result.clearedSample;
+
+          if (this.refreshInflight) {
+            await this.refreshInflight;
+          }
+          await this.refresh('cleanup');
+        },
+      );
+    } finally {
+      this.mutating = false;
+    }
+
+    if (scannedCount === 0) {
+      vscode.window.showInformationMessage('Plastic SCM: No Private files in pending.');
+      return;
+    }
+    if (foundCount === 0) {
+      vscode.window.showInformationMessage(
+        `Plastic SCM: Scanned ${scannedCount} Private files — no .private leftovers.`,
+      );
+      return;
+    }
+    if (clearedCount === 0) {
+      vscode.window.showErrorMessage(
+        `Plastic SCM: Found ${foundCount} .private leftovers but none were deleted.` +
+        (failedSample ? ` ${failedSample}` : ''),
+      );
+      return;
+    }
+    const sample = clearedSample
+      ? ` (${clearedSample}${clearedCount > 1 ? `, +${clearedCount - 1}` : ''})`
+      : '';
+    const leftoverNote = leftoverCount > 0 ? ` ${leftoverCount} still present.` : '';
+    vscode.window.showInformationMessage(
+      `Plastic SCM: Deleted ${clearedCount} .private leftovers${sample}.${leftoverNote}`,
+    );
   }
 
   // ---------- Filter QuickPick ----------

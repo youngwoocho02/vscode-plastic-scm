@@ -7,6 +7,7 @@ export function parseStatusCode(s: string): ChangeStatus | undefined {
   if (tokens.includes('DE') || tokens.includes('LD')) return ChangeStatus.Deleted;
   if (tokens.includes('AD') || tokens.includes('CP')) return ChangeStatus.Added;
   if (tokens.includes('CH') || tokens.includes('RP')) return ChangeStatus.Changed;
+  if (tokens.includes('CO')) return ChangeStatus.Changed;
   if (tokens.includes('PR')) return ChangeStatus.Private;
   return undefined;
 }
@@ -87,11 +88,15 @@ export function parseStatusOutput(raw: string): { changes: PlasticChange[]; stat
       stats.byStatus[status]++;
       stats.kept++;
       const contentChanged = codeTokens.includes('CH') || codeTokens.includes('RP');
+      const checkedOut = codeTokens.includes('CO');
       changes.push({
         status,
         path: newAbs,
         oldPath: oldAbs || undefined,
         contentChanged: contentChanged || undefined,
+        rawCode,
+        checkedOut: checkedOut || undefined,
+        checkoutOnly: checkedOut && !contentChanged ? true : undefined,
       });
     } else {
       if (parts.length < 3) continue;
@@ -103,7 +108,16 @@ export function parseStatusOutput(raw: string): { changes: PlasticChange[]; stat
       if (!abs) continue;
       stats.byStatus[status]++;
       stats.kept++;
-      const change: PlasticChange = { status, path: abs };
+      const contentChanged = codeTokens.includes('CH') || codeTokens.includes('RP');
+      const checkedOut = codeTokens.includes('CO');
+      const change: PlasticChange = {
+        status,
+        path: abs,
+        rawCode,
+        checkedOut: checkedOut || undefined,
+        checkoutOnly: checkedOut && !contentChanged ? true : undefined,
+        contentChanged: contentChanged || undefined,
+      };
       // Parent dir was moved — record base path so cm cat hits the right revision.
       if (status === ChangeStatus.Changed || status === ChangeStatus.Deleted) {
         const oldAbs = remapToOld(abs);

@@ -19,7 +19,10 @@ Plastic은 중앙집중형이라 historical content가 로컬에 없음 → 모�
 plastic-scm-diff-viewer/
 ├── src/
 │   ├── extension.ts         — activate/deactivate, 워크스페이스 탐지 (cm wi)
-│   ├── plasticScm.ts        — SCM provider, status refresh, viewAllChanges 커맨드
+│   ├── plasticScm.ts        — SCM provider, status refresh, filters, viewAllChanges 커맨드
+│   ├── identicalFilter.ts   — head-identical 판정 (LF 정규화 텍스트 비교)
+│   ├── identicalCleanup.ts  — pending identical 제거 파이프라인 (status 검증)
+│   ├── privateCleanup.ts    — Plastic `.private` / `.private.N` leftover 삭제
 │   ├── plasticCli.ts        — cm CLI wrapper, 캐시, 세마포어, in-flight coalesce
 │   ├── contentProvider.ts   — plastic:// URI 스킴 → cm cat 결과 공급
 │   └── types.ts             — ChangeStatus, PlasticChange, URI encode/decode
@@ -43,8 +46,22 @@ extension.ts
 
 plasticScm.ts (SCM provider + 커맨드)
   └─ doRefresh — status 기반 변경 목록 갱신
+  └─ applyCheapFilters — pure rename / .meta 숨김
+  └─ clearIdenticalPending — identicalCleanup 파이프라인 진행 UI
+  └─ clearPrivateLeftovers — `.private` leftover 파일 삭제
   └─ viewAllChanges — Multi Diff 오픈
   └─ diffUris — Added/Deleted/Changed/Moved 별 URI 매핑
+
+identicalFilter.ts (phantom CH 판정)
+  └─ normalizeText — project-maid line-ending-normalize와 동일 LF 정규화
+  └─ compareChangedToHead — 바이트 동일 또는 LF 정규화 텍스트 동일
+  └─ findIdenticalChanges — 뷰 필터 무시, Changed pending 전체 스캔
+
+identicalCleanup.ts (pending 제거)
+  └─ CH → `cm undo` 우선, CO+CH → `cm unco --all` 우선, CO-only → `cm unco` 우선
+  └─ 워크스페이스 상대 경로만 사용
+  └─ exit 0을 성공으로 치지 않음 — 이후 `cm status`에 없어야 제거 성공
+  └─ 남은 파일은 명령·경로 변형 last-resort 후 다시 status
 
 plasticCli.ts (cm 프로세스 + 캐시)
   └─ enqueueCm — 4-slot 세마포어 (workspace lock 회피)
@@ -59,10 +76,10 @@ contentProvider.ts (VSCode 인터페이스)
 
 ## 주요 개념
 
-- **Phantom CH**: Plastic이 `CH`로 보고하지만 base와 byte-identical인 파일. Unity `.asset` checkout 흔적으로 흔함. 자동 refresh에서는 content 비교를 하지 않는다.
+- **Phantom CH**: Plastic이 `CH`로 보고하지만 base와 동일한 파일. Unity checkout·줄끝 노이즈로 흔함. 기본 refresh는 content 비교 안 함. SCM **Clear Identical from Pending** 버튼이 Changed 텍스트 파일을 head와 LF 정규화 비교한 뒤, 상태 코드에 맞는 `cm undo` / `cm unco --all`로 pending에서 지운다. **성공은 이후 `cm status`에서 사라진 것만 센다** (`cm unco` exit 0은 CH 파일에서 no-op일 수 있음). `.asset` / `.prefab` 등은 바이트 비교만. CO-only는 SCM 목록에 숨기고 cleanup 대상에는 포함한다.
 - **Immutable 캐시**: historical revision은 Plastic에서 rewrite 안 되므로 `(ref, path)` 키는 유효. 메모리와 디스크 캐시가 refresh·커밋·브랜치 스위치와 무관하게 재사용한다.
 - **In-flight coalescing**: 동일 `ref\0path` 동시 호출은 단일 Promise 공유 → 같은 파일 중복 fetch 안 함.
-- **Status refresh**: refresh는 `cm status`만 사용한다. `cm cat`은 VS Code가 diff original document를 요청할 때만 실행한다.
+- **Status refresh**: refresh는 `cm status`만 사용한다. `cm cat`은 VS Code가 diff original document를 요청할 때, 또는 identical pending cleanup 버튼이 스캔할 때만 실행한다.
 - **세마포어 4**: `cm`은 workspace lock을 잡음. 실측 결과 동시 cat 6+ 부터 flake. 4가 안전 ceiling.
 
 ## 작업 방법
@@ -141,11 +158,25 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 
 - **세마포어 limit 6 이상 올리지 말 것** — workspace lock 실패. 로컬 벤치(단독 cm cat)는 6까지 safe지만 실전에선 `cm status`와 겹쳐서 flake. 실측 증거 있음.
 - **catCached는 반드시 사용**. 직접 `execBuffer(['cat', ...])` 호출은 캐시·in-flight coalesce를 우회하므로 중복 요청 발생.
-- refresh 중 대량 `cm cat`을 추가하지 말 것. base content는 열린 diff 한 파일 단위로 lazy fetch한다.
+- refresh 중 대량 `cm cat`을 **기본 경로에** 추가하지 말 것. identical pending cleanup 버튼만 예외 — `findIdenticalChanges`가 `getFileContent`/`catCached` 경유.
 
 ### `plasticScm.ts`
 
 - **`refreshInflight` 직접 await 남발 금지**. viewAllChanges는 현재 snapshot을 사용하고, 필요할 때만 초기 refresh를 기다린다.
+- **identical cleanup은 버튼 opt-in**. refresh마다 `cm cat`을 붙이지 않는다. 버튼이 스캔 후 상태별 `undo`/`unco`로 pending에서 지우고, status로 검증한다.
+- **cleanup/revert 중 auto-refresh skip**. `cm status`가 `unco`/`undo`와 겹치면 flake.
+
+### `identicalFilter.ts`
+
+- **판정은 project-maid `plastic-identical-cleanup`과 맞출 것**. BOM·혼합 EOL·줄끝 공백·마지막 개행 차이는 identical. 바이너리·에셋은 바이트 비교만.
+- **head fetch는 `getFileContentBuffer`/`getFileContent`만 사용**. 직접 `execBuffer(['cat', ...])` 호출 금지.
+- **Changed pending 전체 대상**. SCM 뷰 필터(hideMetaFiles 등)는 적용하지 않음. Added/Deleted/Moved/Private는 skip.
+
+### `identicalCleanup.ts`
+
+- **exit 0 ≠ 성공**. `cm unco`( `--all` 없이)는 CH(checkout 아님)에서 exit 0 no-op.
+- **CH → undo, CO+CH → unco --all, CO-only → unco**. 남은 것만 다음 명령.
+- **경로는 `toCmPath` (워크스페이스 상대, `/`)**. 절대 경로는 cat/unco가 조용히 실패할 수 있음.
 
 ### `contentProvider.ts`
 
@@ -172,7 +203,7 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 ## 릴리즈 상태
 
 - GitHub: https://github.com/youngwoocho02/plastic-scm-diff-viewer (public)
-- 최신 릴리즈: `v0.1.0`
+- 최신 릴리즈: `v0.1.0` (로컬 개발 빌드: `0.1.11` — .private leftover 삭제)
 - 커밋 히스토리: squash된 단일 commit (개발 시행착오는 `docs/DEVELOPMENT.md`에 정리)
 
 ## 관련 문서
