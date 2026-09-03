@@ -31,3 +31,14 @@ export interface PlasticWorkspaceInfo {
   changeset: number;
   repository: string;
 }
+
+/** One historical changeset on a branch — used by the SCM History list. */
+export interface PlasticChangeset {
+  id: number;
+  parentId?: number;
+  date: Date;
+  dateText: string;
+  owner: string;
+  comment: string;
+  branch: string;
+}

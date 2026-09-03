@@ -2,7 +2,7 @@
   "name": "plastic-scm-diff-viewer",
   "displayName": "Plastic SCM Diff Viewer",
   "description": "Multi-file diff viewer for Plastic SCM (Unity Version Control) — view all changes in a single scrollable diff editor",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "publisher": "fedtop",
   "license": "MIT",
   "repository": {
@@ -47,6 +47,23 @@
         "title": "View Changeset Diff",
         "category": "Plastic SCM",
         "icon": "$(git-compare)"
+      },
+      {
+        "command": "plasticDiff.viewHistoryItem",
+        "title": "View Changeset Changes",
+        "category": "Plastic SCM",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "plasticDiff.refreshHistory",
+        "title": "Refresh History",
+        "category": "Plastic SCM",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "plasticDiff.historyLoadMore",
+        "title": "Load More History",
+        "category": "Plastic SCM"
       },
       {
         "command": "plasticDiff.refresh",
@@ -121,6 +138,16 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "plasticDiff.historyLoadMore",
+          "when": "false"
+        },
+        {
+          "command": "plasticDiff.viewHistoryItem",
+          "when": "false"
+        }
+      ],
       "scm/title": [
         {
           "command": "plasticDiff.viewAllChanges",
@@ -242,6 +269,27 @@
           "group": "navigation",
           "when": "scmProvider == plastic && scmResourceState =~ /plastic:[ACMD]/"
         }
+      ],
+      "view/title": [
+        {
+          "command": "plasticDiff.refreshHistory",
+          "when": "view == plastic.history",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "plasticDiff.viewHistoryItem",
+          "when": "view == plastic.history && viewItem == plasticHistoryCommit",
+          "group": "inline@1"
+        }
+      ],
+      "scm/historyItem/context": [
+        {
+          "command": "plasticDiff.viewHistoryItem",
+          "when": "scmProvider == plastic",
+          "group": "inline@1"
+        }
       ]
     },
     "configuration": {
@@ -267,9 +315,31 @@
           "default": 10000,
           "minimum": 0,
           "description": "Auto-refresh interval in milliseconds (0 to disable). Refresh lists changes only; file content is fetched when a diff is opened."
+        },
+        "plasticDiff.historyPageSize": {
+          "type": "number",
+          "default": 50,
+          "minimum": 10,
+          "description": "Number of branch changesets to show in the SCM History list per page."
         }
       }
-    }
+    },
+    "views": {
+      "scm": [
+        {
+          "id": "plastic.history",
+          "name": "History",
+          "when": "plasticDiff.active",
+          "contextualTitle": "Plastic SCM History"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "plastic.history",
+        "contents": "Plastic SCM history will appear here after the workspace loads."
+      }
+    ]
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node",

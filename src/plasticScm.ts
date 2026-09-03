@@ -1,16 +1,18 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { ChangeStatus, EMPTY_REF, PlasticChange } from './types';
+import { ChangeStatus, EMPTY_REF, PlasticChange, PlasticChangeset } from './types';
 import { parsePlasticUri, toPlasticUri } from './plasticUri';
 import {
   getPendingChangesRaw,
   getWorkspaceInfo,
   getChangesetDiff,
+  getChangesetParent,
   clearContentCache,
   logDiag,
   undoPendingPaths,
 } from './plasticCli';
 import { PlasticContentProvider } from './contentProvider';
+import { PlasticHistoryView } from './historyView';
 import { runIdenticalCleanup } from './identicalCleanup';
 import { runPrivateCleanup } from './privateCleanup';
 
@@ -40,6 +42,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   private readonly deletedGroup: vscode.SourceControlResourceGroup;
   private readonly privateGroup: vscode.SourceControlResourceGroup;
   private readonly contentProvider: PlasticContentProvider;
+  private readonly historyView: PlasticHistoryView;
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private refreshInflight: Promise<void> | undefined;
   private mutating = false;
@@ -93,13 +96,18 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     this.disposables.push(this.privateGroup);
 
     this.contentProvider = new PlasticContentProvider(workspaceRoot);
+    this.historyView = new PlasticHistoryView(workspaceRoot);
     this.disposables.push(
-      vscode.workspace.registerTextDocumentContentProvider('plastic', this.contentProvider)
+      vscode.workspace.registerTextDocumentContentProvider('plastic', this.contentProvider),
+      this.historyView,
     );
 
     this.disposables.push(
       vscode.commands.registerCommand('plasticDiff.viewAllChanges', () => this.viewAllChanges()),
       vscode.commands.registerCommand('plasticDiff.viewChangesetDiff', () => this.viewChangesetDiff()),
+      vscode.commands.registerCommand('plasticDiff.viewHistoryItem', (item?: unknown) => this.viewHistoryItem(item)),
+      vscode.commands.registerCommand('plasticDiff.historyLoadMore', () => this.historyView.loadMore()),
+      vscode.commands.registerCommand('plasticDiff.refreshHistory', () => this.historyView.reload()),
       vscode.commands.registerCommand('plasticDiff.refresh', () => this.refresh()),
       vscode.commands.registerCommand('plasticDiff.clearCache', async () => {
         await clearContentCache();
@@ -240,6 +248,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
 
       const filtered = this.applyCheapFilters(raw);
       this.commitSnapshot(filtered, baseCs, branch);
+      void this.historyView.sync(branch, baseCs, trigger !== 'auto');
 
       if (this._multiDiffOpen) {
         const nextFingerprint = this.buildMultiDiffFingerprint(this.lastSnapshot);
@@ -703,6 +712,44 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     });
   }
 
+  /** Open the existing multi-diff for a history-list changeset (parent → this cs). */
+  async viewHistoryItem(item?: unknown): Promise<void> {
+    const parsed = parseHistoryItem(item);
+    if (!parsed) {
+      vscode.window.showErrorMessage('Plastic SCM: No changeset selected.');
+      return;
+    }
+
+    const toCs = parsed.id;
+    let fromCs = parsed.parentId;
+    if (!fromCs) {
+      fromCs = await getChangesetParent(this.workspaceRoot, toCs);
+    }
+
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Plastic SCM: cs:${toCs}` },
+      async () => {
+        const changes = await getChangesetDiff(this.workspaceRoot, fromCs, toCs);
+        if (changes.length === 0) {
+          vscode.window.showInformationMessage(`Plastic SCM: No changes in cs:${toCs}.`);
+          return;
+        }
+
+        const originalRef = fromCs && fromCs > 0 ? `cs:${fromCs}` : `cs:${toCs}`;
+        const resources = changes.map(c => this.diffUris(c, originalRef, `cs:${toCs}`));
+        const subject = (parsed.comment ?? '').split(/\r?\n/).find(l => l.trim())?.trim();
+        const title = subject
+          ? `Plastic SCM: cs:${toCs} — ${subject}`
+          : `Plastic SCM: cs:${toCs}`;
+        await vscode.commands.executeCommand('_workbench.openMultiDiffEditor', {
+          multiDiffSourceUri: vscode.Uri.parse(`plastic-multi-diff:cs-${toCs}`),
+          title,
+          resources,
+        });
+      },
+    );
+  }
+
   // ---------- Presentation ----------
 
   private statusLabel(change: PlasticChange): string {
@@ -965,4 +1012,27 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       d.dispose();
     }
   }
+}
+
+function parseHistoryItem(value: unknown): { id: number; parentId?: number; comment?: string } | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return { id: value };
+  }
+  if (typeof value === 'string') {
+    const m = value.trim().match(/^(?:cs:)?(\d+)$/i);
+    if (m) return { id: parseInt(m[1], 10) };
+    return undefined;
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  const rec = value as { id?: unknown; parentId?: unknown; comment?: unknown; cs?: unknown; kind?: unknown };
+  if (rec.kind === 'commit' && rec.cs && typeof rec.cs === 'object') {
+    return parseHistoryItem(rec.cs);
+  }
+  const id = typeof rec.id === 'number' ? rec.id
+    : typeof rec.id === 'string' ? parseHistoryItem(rec.id)?.id
+    : undefined;
+  if (!id) return undefined;
+  const parentId = typeof rec.parentId === 'number' && rec.parentId > 0 ? rec.parentId : undefined;
+  const comment = typeof rec.comment === 'string' ? rec.comment : undefined;
+  return { id, parentId, comment };
 }
