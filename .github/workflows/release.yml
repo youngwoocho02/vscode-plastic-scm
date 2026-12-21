@@ -1,0 +1,57 @@
+name: Build and release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vsix-release
+  queue: max
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Select release version
+        id: release
+        shell: bash
+        run: |
+          latest=$(git tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found {print; found=1}')
+          version=$(node -p 'require("./package.json").version')
+          if [[ -n "$latest" ]]; then
+            if git merge-base --is-ancestor HEAD "$latest"; then
+              echo "Already released or superseded by $latest"
+              exit 0
+            fi
+            changes=$(git diff --name-only "$latest" HEAD -- src package.json package-lock.json tsconfig.json .vscodeignore)
+            if [[ -z "$changes" ]]; then
+              echo "No extension changes since $latest"
+              exit 0
+            fi
+            previous=${latest#v}
+            highest=$(printf '%s\n' "$previous" "$version" | sort -V | tail -1)
+            if [[ "$highest" == "$previous" ]]; then
+              version="${previous%.*}.$((${previous##*.} + 1))"
+              npm version "$version" --no-git-tag-version --ignore-scripts
+            fi
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - run: npm run package
+      - name: Publish VSIX
+        if: steps.release.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: gh release create "$TAG" dist/*.vsix --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest
