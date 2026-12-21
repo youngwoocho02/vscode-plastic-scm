@@ -98,31 +98,16 @@ npm run watch          # watch 모드
 npx tsc --noEmit
 ```
 
-### 패키징 (`.vsix` 생성)
+### 패키징과 설치 검증
+
+`npm run package`는 타입 검사, 상태 헤더 파싱 시험, 빌드 후 `dist/plastic-scm-diff-viewer.vsix`를 만든다.
 
 ```bash
-npx @vscode/vsce package --allow-missing-repository
-# → plastic-scm-diff-viewer-<version>.vsix
+npm run package
+code --install-extension dist/plastic-scm-diff-viewer.vsix --force
 ```
 
-### 로컬 설치 (개발 중 바로 사용해보기)
-
-```bash
-# 빌드 후
-code --install-extension plastic-scm-diff-viewer-0.1.0.vsix --force
-# VSCode reload (Ctrl+R) 해야 새 버전 적용
-```
-
-### 구현검증 필수 절차
-
-`npx tsc --noEmit` 타입 체크만으로는 검증 완료가 아님. VSCode 확장은 실제 설치·동작까지 확인해야 한다.
-
-```bash
-npm run build
-npx @vscode/vsce package --allow-missing-repository
-code --install-extension plastic-scm-diff-viewer-0.1.0.vsix --force
-# VSCode에서 Ctrl+Shift+P → "Developer: Reload Window"
-```
+설치 후 VS Code에서 **Developer: Reload Window**를 실행한다.
 
 이후 SCM 사이드바에서 실제 변경 사항이 의도한 대로 표시되는지 확인.
 
@@ -136,21 +121,11 @@ extension은 `Plastic SCM Diff` OutputChannel에 **timestamp prefix + 카테고�
 
 VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 
-## 릴리즈 절차
+## 자동 배포
 
-1. `package.json`의 `version` 업데이트
-2. `npm run build && npx vsce package`
-3. vsix를 `plastic-scm-diff-viewer.vsix` (버전 없는 이름) 으로 복사
-   ```bash
-   cp plastic-scm-diff-viewer-X.Y.Z.vsix /tmp/plastic-scm-diff-viewer.vsix
-   ```
-4. GitHub Release 생성
-   ```bash
-   git tag vX.Y.Z && git push origin vX.Y.Z
-   gh release create vX.Y.Z /tmp/plastic-scm-diff-viewer.vsix \
-     --title "vX.Y.Z" --notes "..."
-   ```
-5. `/releases/latest/download/plastic-scm-diff-viewer.vsix` URL은 항상 최신 릴리즈를 가리킴 — README 수정 필요 없음.
+`master`에 푸시하면 [배포 워크플로](.github/workflows/release.yml)가 검사와 패키징을 실행한다. 마지막 배포 이후 확장 소스나 패키지 구성이 달라지면 GitHub Releases에 `plastic-scm-diff-viewer.vsix`를 게시한다.
+
+`package.json`의 버전이 최신 배포 태그보다 높으면 그 버전을 사용한다. 그 외에는 실행 환경에서만 최신 태그의 패치 번호를 올린다. 배포된 버전과 파일은 [최신 릴리스](https://github.com/youngwoocho02/vscode-plastic-scm/releases/latest)에서 확인한다.
 
 ## 건드릴 때 주의
 
@@ -199,12 +174,6 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 **네트워크가 본질적 병목**. 줄이려면:
 - 디스크 캐시는 `context.globalStorageUri/plastic-diff-cache/v1/<workspaceHash>/cs-<num>` 아래 최근 10개 changeset 폴더만 유지한다.
 - **cm shell 인터랙티브 모드** — 프로세스/연결 재사용. 복잡도 큼.
-
-## 릴리즈 상태
-
-- GitHub: https://github.com/youngwoocho02/vscode-plastic-scm (public)
-- 최신 릴리즈: `v0.1.0` (로컬 개발 빌드: `0.1.11` — .private leftover 삭제)
-- 커밋 히스토리: squash된 단일 commit (개발 시행착오는 `docs/DEVELOPMENT.md`에 정리)
 
 ## 관련 문서
 

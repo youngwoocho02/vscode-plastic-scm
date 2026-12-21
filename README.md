@@ -6,6 +6,12 @@ Review Unity Version Control (Plastic SCM) changes in VS Code’s **Source Contr
 
 ![Three pending files in Source Control and a side-by-side diff of historyProvider.ts](docs/images/multi-diff.png)
 
+## Install
+
+1. [Download the latest VSIX](https://github.com/youngwoocho02/vscode-plastic-scm/releases/latest/download/plastic-scm-diff-viewer.vsix).
+2. In VS Code 1.86 or later, open the Command Palette (`Ctrl+Shift+P` on Windows and Linux, `Cmd+Shift+P` on macOS).
+3. Run **Extensions: Install from VSIX…** and select `plastic-scm-diff-viewer.vsix`.
+
 ## Review pending changes
 
 Open a Plastic workspace and select **Source Control**. The extension uses the `cm` command on your PATH. Set `plasticDiff.cmPath` if the executable lives elsewhere.
