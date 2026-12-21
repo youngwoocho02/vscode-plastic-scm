@@ -43,7 +43,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   private readonly deletedGroup: vscode.SourceControlResourceGroup;
   private readonly privateGroup: vscode.SourceControlResourceGroup;
   private readonly contentProvider: PlasticContentProvider;
-  private readonly historyView: PlasticHistoryView | PlasticHistoryProvider;
+  readonly history: PlasticHistoryProvider;
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private refreshInflight: Promise<void> | undefined;
   private mutating = false;
@@ -97,10 +97,10 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     this.disposables.push(this.privateGroup);
 
     this.contentProvider = new PlasticContentProvider(workspaceRoot);
-    this.historyView = this.registerHistory();
+    this.history = this.registerHistory();
     this.disposables.push(
       vscode.workspace.registerTextDocumentContentProvider('plastic', this.contentProvider),
-      this.historyView,
+      this.history,
     );
 
     this.disposables.push(
@@ -181,7 +181,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     this.refresh('startup');
   }
 
-  private registerHistory(): PlasticHistoryProvider | PlasticHistoryView {
+  private registerHistory(): PlasticHistoryProvider {
     const graph = new PlasticHistoryProvider(this.workspaceRoot, (change, from, to) => {
       const pair = this.diffUris(change, `cs:${from}`, `cs:${to}`);
       return {
@@ -190,20 +190,22 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
         modifiedUri: change.status === ChangeStatus.Deleted ? undefined : pair.modifiedUri,
       };
     });
-    if (!('historyProvider' in this.sourceControl)) {
-      graph.dispose();
-      return new PlasticHistoryView(this.workspaceRoot);
+    if ('historyProvider' in this.sourceControl) {
+      try {
+        this.sourceControl.historyProvider = graph;
+        logDiag('[graph] registered VS Code SCM history provider');
+        return graph;
+      } catch (error) {
+        logDiag('[graph] using branch list: ' + String(error));
+      }
     }
-    try {
-      const source = this.sourceControl as vscode.SourceControl & { historyProvider: PlasticHistoryProvider };
-      source.historyProvider = graph;
-      logDiag('[graph] registered VS Code SCM history provider');
-      return graph;
-    } catch (error) {
-      graph.dispose();
-      logDiag('[graph] using branch list: ' + String(error));
-      return new PlasticHistoryView(this.workspaceRoot);
-    }
+    const list = new PlasticHistoryView(this.workspaceRoot);
+    const syncList = () => {
+      const ref = graph.currentHistoryItemRef;
+      void list.sync(ref?.name ?? '', Number(ref?.revision ?? 0), true);
+    };
+    this.disposables.push(list, graph.onDidChangeCurrentHistoryItemRefs(syncList), graph.onDidChangeHistoryItemRefs(syncList));
+    return graph;
   }
 
   private async closeRestoredMultiDiffTabs(): Promise<void> {
@@ -265,7 +267,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
 
       const filtered = this.applyCheapFilters(raw);
       await this.commitSnapshot(filtered, baseCs, branch);
-      void this.historyView.sync(branch, baseCs, trigger === 'manual');
+      this.history.sync(branch, baseCs, trigger === 'manual');
 
       logDiag(`[refresh] ──── done in ${Date.now() - t0}ms ────`);
     } catch (err: any) {

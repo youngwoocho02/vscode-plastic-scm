@@ -16,7 +16,7 @@ Plastic은 중앙집중형이라 historical content가 로컬에 없음 → 모�
 ## 디렉토리 구조
 
 ```
-plastic-scm-diff-viewer/
+vscode-plastic-scm/
 ├── src/
 │   ├── extension.ts         — activate/deactivate, 워크스페이스 탐지 (cm wi)
 │   ├── plasticScm.ts        — SCM provider, status refresh, filters, viewAllChanges 커맨드

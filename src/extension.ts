@@ -41,7 +41,9 @@ async function findPlasticRoots(folders: readonly vscode.WorkspaceFolder[]): Pro
   return roots;
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+type History = Pick<PlasticScmProvider['history'], 'id' | 'root' | 'currentHistoryItemRef' | 'read' | 'provideHistoryItemChanges'>;
+
+export async function activate(context: vscode.ExtensionContext): Promise<{ history: History } | undefined> {
   const tStart = Date.now();
   const channel = vscode.window.createOutputChannel('Plastic SCM Diff');
   context.subscriptions.push(channel);
@@ -75,6 +77,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   provider = new PlasticScmProvider(root, context);
   context.subscriptions.push(provider);
   logDiag(`[activate] done in ${Date.now() - tStart}ms`);
+  const history = provider.history;
+  return {
+    history: {
+      id: history.id,
+      root: history.root,
+      get currentHistoryItemRef() { return history.currentHistoryItemRef; },
+      read: history.read.bind(history),
+      provideHistoryItemChanges: history.provideHistoryItemChanges.bind(history),
+    },
+  };
 }
 
 export function deactivate(): void {

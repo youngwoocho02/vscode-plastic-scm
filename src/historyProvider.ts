@@ -33,6 +33,7 @@ function revision(id: string): number {
 }
 
 export class PlasticHistoryProvider implements vscode.Disposable {
+  readonly id = 'plastic';
   private readonly currentChanged = new vscode.EventEmitter<void>();
   private readonly refsChanged = new vscode.EventEmitter<{
     added: HistoryRef[]; removed: HistoryRef[]; modified: HistoryRef[]; silent: boolean;
@@ -45,7 +46,7 @@ export class PlasticHistoryProvider implements vscode.Disposable {
   private filter = '';
 
   constructor(
-    private readonly root: string,
+    readonly root: string,
     private readonly toChange: (change: PlasticChange, from: number, to: number) => HistoryChange,
   ) {}
 
@@ -63,6 +64,12 @@ export class PlasticHistoryProvider implements vscode.Disposable {
     const branches = await listBranches(this.root);
     const selected = ids && new Set(ids);
     return branches.filter(b => !selected || selected.has(b.name)).map(b => branchRef(b.name));
+  }
+
+  async read(limit: number) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1001) throw new RangeError('Invalid history limit');
+    const items = await findChangesets(this.root, { limit });
+    return this.toHistoryItems(items, [], false);
   }
 
   async provideHistoryItems(options: HistoryOptions, token: vscode.CancellationToken) {
@@ -91,7 +98,7 @@ export class PlasticHistoryProvider implements vscode.Disposable {
     return result;
   }
 
-  private async toHistoryItems(items: PlasticChangeset[], tips = this.branches) {
+  private async toHistoryItems(items: PlasticChangeset[], tips = this.branches, includeBranch = true) {
     const merges = await mergeParents(this.root, items);
     return items.map(cs => {
       const parents = new Set(cs.parentId ? [cs.parentId] : []);
@@ -107,9 +114,10 @@ export class PlasticHistoryProvider implements vscode.Disposable {
         references.push(branchRef(cs.branch));
       }
       return {
-        id, displayId: 'cs:' + id, parentIds: Array.from(parents, String),
+        id, displayId: 'cs:' + id, parentIds: Array.from(parents, String), branch: cs.branch,
         subject: cs.comment.split(/\r?\n/, 1)[0] || 'cs:' + id,
-        message: cs.comment + '\n\n' + cs.branch, author: cs.owner, timestamp: cs.date.getTime(), references,
+        message: includeBranch ? cs.comment + '\n\n' + cs.branch : cs.comment,
+        author: cs.owner, timestamp: cs.date.getTime(), references,
       };
     });
   }

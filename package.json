@@ -2,7 +2,7 @@
   "name": "plastic-scm-diff-viewer",
   "displayName": "Plastic SCM",
   "description": "Explore Plastic SCM branches, history, merges and multi-file diffs in VS Code",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "enabledApiProposals": [
     "scmHistoryProvider",
     "scmMultiDiffEditor",
