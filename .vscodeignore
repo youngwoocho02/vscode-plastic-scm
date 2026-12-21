@@ -4,4 +4,8 @@ tsconfig.json
 .gitignore
 _upstream/**
 node_modules/**
-!dist/**
+docs/**
+CLAUDE.md
+install.*
+dist/**
+!dist/extension.js

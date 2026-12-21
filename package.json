@@ -344,7 +344,9 @@
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node",
     "watch": "npm run build -- --watch",
-    "package": "vsce package",
+    "check": "tsc --noEmit && tsx scripts/check-header-parse.ts",
+    "vscode:prepublish": "npm run check && npm run build",
+    "package": "npx --yes @vscode/vsce@3.9.2 package --out dist/plastic-scm-diff-viewer.vsix",
     "inspect": "tsx scripts/inspect-pending.ts"
   },
   "devDependencies": {
