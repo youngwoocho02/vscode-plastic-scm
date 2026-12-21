@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { PlasticChangeset } from './types';
-import { getBranchChangesets, logDiag } from './plasticCli';
+import { findChangesets, logDiag } from './plasticCli';
 
 type HistoryNode =
   | { kind: 'commit'; cs: PlasticChangeset }
@@ -24,10 +24,6 @@ function formatRelativeTime(date: Date, fallback: string): string {
   return date.toLocaleDateString();
 }
 
-/**
- * SCM sidebar list of recent branch changesets.
- * Clicking a row opens that changeset via the existing multi-diff command.
- */
 export class PlasticHistoryView implements vscode.TreeDataProvider<HistoryNode>, vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<void>();
@@ -36,6 +32,7 @@ export class PlasticHistoryView implements vscode.TreeDataProvider<HistoryNode>,
   private readonly treeView: vscode.TreeView<HistoryNode>;
   private items: PlasticChangeset[] = [];
   private hasMore = false;
+  private request = 0;
   private loading = false;
   private error: string | undefined;
   private branch = '';
@@ -45,7 +42,12 @@ export class PlasticHistoryView implements vscode.TreeDataProvider<HistoryNode>,
     this.treeView = vscode.window.createTreeView('plastic.history', {
       treeDataProvider: this,
     });
-    this.disposables.push(this.treeView, this._onDidChangeTreeData);
+    this.disposables.push(this.treeView, this._onDidChangeTreeData,
+      this.treeView.onDidChangeVisibility(e => {
+        if (e.visible && this.branch && !this.loading) void this.reload();
+      }),
+      vscode.commands.registerCommand('plasticDiff.historyLoadMore', () => this.loadMore()),
+      vscode.commands.registerCommand('plasticDiff.refreshHistory', () => this.reload()));
     void vscode.commands.executeCommand('setContext', 'plasticDiff.active', true);
   }
 
@@ -101,19 +103,25 @@ export class PlasticHistoryView implements vscode.TreeDataProvider<HistoryNode>,
     return rows;
   }
 
-  /** Update current branch/head. Reloads the list when they change, or when forced. */
   async sync(branch: string, headCs: number, force = false): Promise<void> {
     const changed = this.branch !== branch || this.headCs !== headCs;
     this.branch = branch;
     this.headCs = headCs;
     this.treeView.description = branch ? `${branch} · cs:${headCs}` : undefined;
-    if (force || changed || this.items.length === 0) {
-      await this.reload();
+    if (force || changed) {
+      if (this.treeView.visible) await this.reload();
+      else {
+        this.request++;
+        this.loading = false;
+        this.items = [];
+      }
     }
   }
 
   async reload(): Promise<void> {
     if (!this.branch) {
+      this.request++;
+      this.loading = false;
       this.items = [];
       this.hasMore = false;
       this.error = undefined;
@@ -129,26 +137,31 @@ export class PlasticHistoryView implements vscode.TreeDataProvider<HistoryNode>,
   }
 
   private async fetch(append: boolean): Promise<void> {
+    const request = ++this.request;
     this.loading = true;
     this.error = undefined;
     if (!append) this._onDidChangeTreeData.fire();
     const pageSize = vscode.workspace.getConfiguration('plasticDiff').get<number>('historyPageSize', 50);
-    const skip = append ? this.items.length : 0;
+    const branch = this.branch;
     try {
-      const page = await getBranchChangesets(this.workspaceRoot, this.branch, {
-        limit: pageSize,
-        skip,
+      const page = await findChangesets(this.workspaceRoot, {
+        branches: [branch], limit: pageSize,
+        before: append ? this.items.at(-1)?.id : undefined,
       });
+      if (request !== this.request) return;
       this.items = append ? [...this.items, ...page] : page;
       this.hasMore = page.length >= pageSize;
       logDiag(`[history] list ${this.items.length} items branch=${this.branch}`);
     } catch (err: any) {
+      if (request !== this.request) return;
       this.error = `Failed to load history: ${err?.message ?? err}`;
       if (!append) this.items = [];
       logDiag(`[history] ${this.error}`);
     } finally {
-      this.loading = false;
-      this._onDidChangeTreeData.fire();
+      if (request === this.request) {
+        this.loading = false;
+        this._onDidChangeTreeData.fire();
+      }
     }
   }
 

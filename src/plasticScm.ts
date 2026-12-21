@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { ChangeStatus, EMPTY_REF, PlasticChange, PlasticChangeset } from './types';
+import { ChangeStatus, EMPTY_REF, PlasticChange } from './types';
+import { PlasticHistoryProvider } from './historyProvider';
 import { parsePlasticUri, toPlasticUri } from './plasticUri';
 import {
-  getPendingChangesRaw,
+  readWorkspaceStatus,
   getWorkspaceInfo,
   getChangesetDiff,
   getChangesetParent,
@@ -42,7 +43,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
   private readonly deletedGroup: vscode.SourceControlResourceGroup;
   private readonly privateGroup: vscode.SourceControlResourceGroup;
   private readonly contentProvider: PlasticContentProvider;
-  private readonly historyView: PlasticHistoryView;
+  private readonly historyView: PlasticHistoryView | PlasticHistoryProvider;
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private refreshInflight: Promise<void> | undefined;
   private mutating = false;
@@ -96,7 +97,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     this.disposables.push(this.privateGroup);
 
     this.contentProvider = new PlasticContentProvider(workspaceRoot);
-    this.historyView = new PlasticHistoryView(workspaceRoot);
+    this.historyView = this.registerHistory();
     this.disposables.push(
       vscode.workspace.registerTextDocumentContentProvider('plastic', this.contentProvider),
       this.historyView,
@@ -106,8 +107,6 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       vscode.commands.registerCommand('plasticDiff.viewAllChanges', () => this.viewAllChanges()),
       vscode.commands.registerCommand('plasticDiff.viewChangesetDiff', () => this.viewChangesetDiff()),
       vscode.commands.registerCommand('plasticDiff.viewHistoryItem', (item?: unknown) => this.viewHistoryItem(item)),
-      vscode.commands.registerCommand('plasticDiff.historyLoadMore', () => this.historyView.loadMore()),
-      vscode.commands.registerCommand('plasticDiff.refreshHistory', () => this.historyView.reload()),
       vscode.commands.registerCommand('plasticDiff.refresh', () => this.refresh()),
       vscode.commands.registerCommand('plasticDiff.clearCache', async () => {
         await clearContentCache();
@@ -168,14 +167,43 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       })
     );
     this.disposables.push(
-      vscode.workspace.onDidChangeConfiguration(e => {
+      vscode.workspace.onDidChangeConfiguration(async e => {
         if (e.affectsConfiguration('plasticDiff.autoRefreshInterval')) {
           this.setupAutoRefresh();
+        }
+        if (e.affectsConfiguration('plasticDiff.hideMetaFiles') || e.affectsConfiguration('plasticDiff.hidePureRenames')) {
+          const { baseCs, branch, time } = this.lastSnapshot;
+          if (time) await this.commitSnapshot(this.applyCheapFilters(this.lastRawChanges), baseCs, branch);
         }
       })
     );
 
     this.refresh('startup');
+  }
+
+  private registerHistory(): PlasticHistoryProvider | PlasticHistoryView {
+    const graph = new PlasticHistoryProvider(this.workspaceRoot, (change, from, to) => {
+      const pair = this.diffUris(change, `cs:${from}`, `cs:${to}`);
+      return {
+        uri: vscode.Uri.file(this.absOf(change.path)),
+        originalUri: change.status === ChangeStatus.Added ? undefined : pair.originalUri,
+        modifiedUri: change.status === ChangeStatus.Deleted ? undefined : pair.modifiedUri,
+      };
+    });
+    if (!('historyProvider' in this.sourceControl)) {
+      graph.dispose();
+      return new PlasticHistoryView(this.workspaceRoot);
+    }
+    try {
+      const source = this.sourceControl as vscode.SourceControl & { historyProvider: PlasticHistoryProvider };
+      source.historyProvider = graph;
+      logDiag('[graph] registered VS Code SCM history provider');
+      return graph;
+    } catch (error) {
+      graph.dispose();
+      logDiag('[graph] using branch list: ' + String(error));
+      return new PlasticHistoryView(this.workspaceRoot);
+    }
   }
 
   private async closeRestoredMultiDiffTabs(): Promise<void> {
@@ -209,8 +237,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     }
   }
 
-  /** Single-flight refresh — concurrent callers share the in-flight promise. */
-  async refresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter' | 'cleanup' = 'manual'): Promise<void> {
+  async refresh(trigger: 'auto' | 'manual' | 'startup' | 'cleanup' = 'manual'): Promise<void> {
     if (this.mutating && trigger === 'auto') {
       logDiag('[refresh] skip auto during pending mutation');
       return;
@@ -230,37 +257,15 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     return this.refreshInflight;
   }
 
-  /** Refresh only lists pending changes. Historical file content is fetched lazily
-   *  when VS Code asks for the original side of an opened diff. */
-  private async doRefresh(trigger: 'auto' | 'manual' | 'startup' | 'config' | 'filter' | 'cleanup'): Promise<void> {
+  private async doRefresh(trigger: string): Promise<void> {
     const t0 = Date.now();
     try {
-      const tInfoStart = Date.now();
-      const info = await getWorkspaceInfo(this.workspaceRoot);
-      logDiag(`[refresh] stage0 info: ${Date.now() - tInfoStart}ms (cs=${info?.changeset} branch=${info?.branch})`);
-      const baseCs = info?.changeset ?? 0;
-      const branch = info?.branch ?? '';
-
-      const tRawStart = Date.now();
-      const raw = await getPendingChangesRaw(this.workspaceRoot, baseCs);
-      logDiag(`[refresh] status: ${Date.now() - tRawStart}ms (${raw.length} items)`);
+      const { changes: raw, baseCs, branch } = await readWorkspaceStatus(this.workspaceRoot);
       this.lastRawChanges = raw;
 
       const filtered = this.applyCheapFilters(raw);
-      this.commitSnapshot(filtered, baseCs, branch);
-      void this.historyView.sync(branch, baseCs, trigger !== 'auto');
-
-      if (this._multiDiffOpen) {
-        const nextFingerprint = this.buildMultiDiffFingerprint(this.lastSnapshot);
-        if (this.lastSnapshot.changes.length === 0) {
-          logDiag(`[refresh] multi-diff open but snapshot is empty — closing stale tab (trigger=${trigger})`);
-          await this.closeOpenMultiDiffTabs();
-        } else if (this.lastOpenedMultiDiffFingerprint !== nextFingerprint) {
-          logDiag(`[refresh] multi-diff open — latest snapshot available; not reopening during refresh`);
-        } else {
-          logDiag(`[refresh] multi-diff open but snapshot unchanged — skip reopen (trigger=${trigger})`);
-        }
-      }
+      await this.commitSnapshot(filtered, baseCs, branch);
+      void this.historyView.sync(branch, baseCs, trigger === 'manual');
 
       logDiag(`[refresh] ──── done in ${Date.now() - t0}ms ────`);
     } catch (err: any) {
@@ -269,12 +274,11 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     }
   }
 
-  /** Atomic snapshot commit + SCM UI update. */
-  private commitSnapshot(
+  private async commitSnapshot(
     changes: PlasticChange[],
     baseCs: number,
     branch: string,
-  ): void {
+  ): Promise<void> {
     this.lastSnapshot = { changes, baseCs, branch, time: Date.now() };
     this.addedGroup.resourceStates = changes
       .filter(c => c.status === ChangeStatus.Added)
@@ -296,18 +300,14 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
       { title: `$(git-commit) cs:${baseCs}`, command: 'plasticDiff.viewAllChanges', tooltip: 'Click to open multi-diff' },
     ];
 
-    // Rebuild changeByPath for quickDiffProvider and FileDecorationProvider
     this.changeByPath.clear();
     for (const c of changes) {
-      if (c.status === ChangeStatus.Moved) {
-        this.changeByPath.set(this.absOf(c.path), c);
-      } else {
-        this.changeByPath.set(this.absOf(c.path), c);
-      }
+      this.changeByPath.set(this.absOf(c.path), c);
     }
     this._onDidChangeDecorations.fire(undefined);
 
     logDiag(`[refresh] committed snapshot: ${changes.length} items baseCs=${baseCs}`);
+    if (this._multiDiffOpen && !changes.length) await this.closeOpenMultiDiffTabs();
   }
 
   private applyCheapFilters(changes: PlasticChange[]): PlasticChange[] {
@@ -345,13 +345,6 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     });
   }
 
-  private async revealOpenMultiDiffTab(): Promise<boolean> {
-    await this.openMultiDiffEditor(
-      this.lastSnapshot.changes.map(c => this.diffUris(c, `cs:${this.lastSnapshot.baseCs}`, null)),
-      `Plastic SCM: Changes (${this.lastSnapshot.branch || 'unknown'})`,
-    );
-    return true;
-  }
 
   private async openMultiDiffEditor(
     resources: DiffUris[],
@@ -657,7 +650,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     if (this._multiDiffOpen && !shouldForceReopen) {
       if (this.lastOpenedMultiDiffFingerprint === fingerprint) {
         logDiag(`[scm] multi-diff already open with identical snapshot — reveal existing tab`);
-        await this.revealOpenMultiDiffTab();
+        await this.openMultiDiffEditor(resources, title);
         return;
       }
       logDiag(`[scm] multi-diff open with changed snapshot — reopening to show latest view`);
@@ -997,7 +990,6 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
           cfg.update(item.key, newVal, vscode.ConfigurationTarget.Workspace);
         }
       }
-      this.refresh('filter');
     });
 
     qp.onDidHide(() => qp.dispose());

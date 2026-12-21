@@ -6,6 +6,7 @@ Plastic SCM (Unity Version Control) 의 pending 변경 사항을 Git 스타일 d
 
 ## 기능
 
+- **소스 제어 그래프** — VS Code에서 Plastic 브랜치와 병합선을 탐색한다. 판본을 펼치면 파일별 비교가 열리고 **Open Changes**로 해당 판본의 변경 전체를 볼 수 있다.
 - **Multi Diff Editor** — 모든 pending 변경을 한 스크롤 뷰에서 (Git의 "Open All Changes"와 동일)
 - **단일 파일 diff** — SCM 사이드바에서 파일 클릭 시 표준 diff 창
 - **Git 스타일 Added / Deleted 표시** — 추가된 파일은 "빈 상태 → 새 내용", 삭제된 파일은 "원본 → 빈 상태"
@@ -45,9 +46,12 @@ code --install-extension plastic-scm-diff-viewer.vsix
 
 ## 사용법
 
+기본 그래프는 확장 0.2.0부터 지원한다. VS Code의 [실험 기능 사용 설정](https://code.visualstudio.com/api/advanced-topics/using-proposed-api)이 필요하다. **Preferences: Configure Runtime Arguments**에서 `enable-proposed-api` 배열에 `fedtop.plastic-scm-diff-viewer`를 추가하고 VS Code를 완전히 종료한 뒤 다시 연다. 권한이 없으면 기존 브랜치 이력 목록이 표시된다. 공개 설치본이 이전 버전이면 아래 빌드 절차를 사용한다.
+
 1. Plastic SCM 워크스페이스가 있는 폴더를 연다. 상위 폴더여도 됨 — 하위 디렉터리의 `.plastic/` 마커를 자동 탐지한다.
 2. VS Code의 Source Control 사이드바에 **Plastic SCM** 그룹이 나타나며 모든 pending 변경이 나열된다.
 3. SCM 제목 표시줄의 **diff-multiple** (🗂) 아이콘을 눌러 Multi Diff Editor를 열거나, 개별 파일을 클릭하면 단일 diff 창.
+4. **Graph**의 **Auto**는 저장소 전체의 최근 이력을 표시한다. 브랜치를 선택하면 그 브랜치에서 만든 판본만 표시한다. **Workspace**는 현재 작업 판본을 가리키며 병합 판본은 첫 번째 부모와 비교한다.
 
 ### 명령어
 
@@ -74,9 +78,8 @@ Plastic SCM은 **중앙집중형 VCS**다 — 히스토리는 워크스페이스
 ### 데이터 흐름 (cold refresh)
 
 1. **`cm wi`** — 워크스페이스 루트 탐지
-2. **`cm status --header` + `cm gwp`** — 로드된 changeset 번호와 브랜치 읽기
-3. **`cm status --noheader --all --machinereadable --iscochanged`** — 모든 pending 변경 목록 (Added / Changed / Deleted / Moved)
-4. Source Control 뷰를 status 결과만으로 갱신한다. 새로 고침 중에는 historical file content를 가져오지 않는다.
+2. `cm status --all --machinereadable --iscochanged`로 작업 판본과 변경 목록을 함께 읽고 동시에 `cm wi`로 브랜치를 읽는다.
+3. 표시 필터는 받은 목록에 바로 적용한다. 그래프는 판본과 병합 기록을 페이지별로 읽으며 파일 내용은 비교할 때 가져온다.
 
 ### Diff 렌더링
 
@@ -111,7 +114,7 @@ npm run build
 `.vsix`로 패키징:
 
 ```bash
-npx @vscode/vsce package --allow-missing-repository
+npm run package
 ```
 
 ## 라이선스

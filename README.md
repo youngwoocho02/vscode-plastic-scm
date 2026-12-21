@@ -6,6 +6,7 @@ VS Code extension for viewing Plastic SCM (Unity Version Control) pending change
 
 ## Features
 
+- **Source Control Graph** — browse Plastic branches and merges in VS Code, expand a changeset to compare individual files or use **Open Changes** for the full comparison.
 - **Multi Diff Editor** — every pending change in one scrollable view, like Git's "Open All Changes"
 - **Single file diff** — click any file in the Source Control sidebar for a standard diff
 - **Git-style Added / Deleted views** — added files show "empty → new", deleted files show "old → empty"
@@ -45,9 +46,12 @@ Or build from source — see [Building](#building).
 
 ## Usage
 
+For the native graph, use version 0.2.0 or later of this extension. VS Code currently requires [proposed API access](https://code.visualstudio.com/api/advanced-topics/using-proposed-api). In **Preferences: Configure Runtime Arguments**, include `fedtop.plastic-scm-diff-viewer` in the `enable-proposed-api` array and fully restart VS Code. Without access the extension offers a branch history list. Build from source if the latest release predates this version.
+
 1. Open a folder containing a Plastic SCM workspace. Parent folders also work — subdirectories are scanned for `.plastic/` markers automatically.
 2. A **Plastic SCM** group appears in VS Code's Source Control sidebar listing every pending change.
 3. Click the **diff-multiple** (🗂) icon in the SCM title bar to open the Multi Diff Editor, or click any individual file for a single-file diff.
+4. In **Graph**, **Auto** shows recent repository history. Select branches to restrict results to changesets made on those branches. The workspace marker identifies the loaded changeset. Merge comparisons use the first parent.
 
 ### Commands
 
@@ -74,9 +78,8 @@ Plastic SCM is a centralized VCS — historical content lives on a repository se
 ### Data flow (cold refresh)
 
 1. **`cm wi`** — detect the workspace root.
-2. **`cm status --header` + `cm gwp`** — read the loaded changeset number and branch.
-3. **`cm status --noheader --all --machinereadable --iscochanged`** — list every pending change (Added / Changed / Deleted / Moved).
-4. The Source Control view is updated from status only. No historical file content is fetched during refresh.
+2. Read the loaded changeset and pending files together with `cm status --all --machinereadable --iscochanged` while `cm wi` reads the branch.
+3. Apply display filters locally. Graph pages use changeset and merge records. File contents are fetched on demand.
 
 ### Diff rendering
 
@@ -111,7 +114,7 @@ npm run build
 Package as `.vsix`:
 
 ```bash
-npx @vscode/vsce package --allow-missing-repository
+npm run package
 ```
 
 ## License

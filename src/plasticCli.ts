@@ -97,6 +97,7 @@ function cacheKey(filePath: string, ref: string): string {
 
 /** Clear cache — exposed as a user command for troubleshooting. */
 export async function clearContentCache(): Promise<void> {
+  lastComparison = undefined;
   _cacheGeneration++;
   _clearInProgress++;
   const pending = Array.from(_inflight.values());
@@ -269,34 +270,19 @@ function execBuffer(args: string[], cwd: string): Promise<Buffer> {
   });
 }
 
-// ---------- Pending changes (cm status) ----------
-
-/**
- * Get pending workspace changes via `cm status`.
- *
- * `cm status` is the ONLY way Plastic exposes workspace-vs-base diffs
- * (`cm diff cs:N` is parent→cs:N history). It may over-report phantom `CH`
- * entries; refresh intentionally does not fetch file content to verify them.
- *
- * Output format with `--iscochanged --fieldseparator=\t`:
- *   STATUS TAB ABS_PATH TAB ISDIR TAB MERGEINFO
- */
 export async function getPendingChangesRaw(cwd: string, baseCs: number): Promise<PlasticChange[]> {
-  if (baseCs <= 0) {
-    log(`[status] skipped — baseCs=${baseCs}`);
-    return [];
-  }
+  if (baseCs <= 0) return [];
+  return (await readStatus(cwd)).changes;
+}
+
+async function readStatus(cwd: string) {
   const tStart = Date.now();
-  let raw: string;
-  try {
-    raw = await exec([
-      'status', '--noheader', '--all', '--machinereadable',
-      '--iscochanged', '--fieldseparator=\t',
-    ], cwd);
-  } catch (e: any) {
-    log(`[status] failed: ${e.message}`);
-    return [];
-  }
+  const output = await exec([
+    'status', '--all', '--machinereadable', '--iscochanged', '--fieldseparator=\t',
+  ], cwd);
+  const header = /^\uFEFF?STATUS\t(\d+)\t[^\r\n]*\r?\n?/.exec(output);
+  if (!header) throw new Error('Missing Plastic workspace changeset in status');
+  const raw = output.slice(header[0].length);
 
   const { changes: parsed, stats } = parseStatusOutput(raw);
   const checkoutOnly = parsed.filter(c => c.checkoutOnly).length;
@@ -309,7 +295,16 @@ export async function getPendingChangesRaw(cwd: string, baseCs: number): Promise
     `in ${Date.now() - tStart}ms`
   );
 
-  return parsed;
+  return { changes: parsed, baseCs: Number(header[1]) };
+}
+
+export async function readWorkspaceStatus(cwd: string) {
+  const [status, workspace] = await Promise.all([readStatus(cwd), exec(['wi'], cwd)]);
+  const { branch } = parseWorkspaceInfoLine(workspace);
+  if (branch) return { ...status, branch };
+  const info = await getWorkspaceInfo(cwd);
+  if (!info || info.changeset !== status.baseCs) throw new Error('Cannot resolve Plastic workspace branch');
+  return { ...status, branch: info.branch };
 }
 
 // ---------- Changeset diff (cm diff cs:X cs:Y) ----------
@@ -332,8 +327,22 @@ function parseDiffStatus(s: string): ChangeStatus | undefined {
   }
 }
 
-/** Get diff between two changesets. Omit `fromCs` (or pass 0) for parent → `toCs`. */
-export async function getChangesetDiff(
+let lastComparison: { cwd: string; from?: number; to: number; result: Promise<PlasticChange[]> } | undefined;
+
+export function getChangesetDiff(cwd: string, from: number | undefined, to: number): Promise<PlasticChange[]> {
+  if (lastComparison?.cwd === cwd && lastComparison.from === from && lastComparison.to === to) {
+    log(`[diff] reuse ${from ?? 'parent'} → ${to}`);
+    return lastComparison.result;
+  }
+  const result = readChangesetDiff(cwd, from, to).catch(error => {
+    if (lastComparison?.result === result) lastComparison = undefined;
+    throw error;
+  });
+  lastComparison = { cwd, from, to, result };
+  return result;
+}
+
+async function readChangesetDiff(
   cwd: string,
   fromCs: number | undefined,
   toCs: number,
@@ -341,13 +350,7 @@ export async function getChangesetDiff(
   const args = fromCs && fromCs > 0
     ? ['diff', `cs:${fromCs}`, `cs:${toCs}`, `--format=${DIFF_FORMAT}`]
     : ['diff', `cs:${toCs}`, `--format=${DIFF_FORMAT}`];
-  let raw: string;
-  try {
-    raw = await exec(args, cwd);
-  } catch (e: any) {
-    log(`getChangesetDiff failed: ${e.message}`);
-    return [];
-  }
+  const raw = await exec(args, cwd);
 
   const changes: PlasticChange[] = [];
   for (const record of raw.split(LINE_SEP)) {
@@ -371,23 +374,17 @@ export async function getChangesetDiff(
   return changes;
 }
 
-// ---------- Branch history (cm find changeset) ----------
-
-export interface BranchHistoryOptions {
-  limit?: number;
+export interface HistoryQuery {
   skip?: number;
+  branches?: readonly string[];
+  before?: number;
+  id?: number;
+  search?: string;
+  limit: number;
 }
 
-function sqlQuote(value: string): string {
-  return value.replace(/'/g, "''");
-}
-
-function branchNameVariants(branch: string): string[] {
-  const raw = branch.replace(/^br:/, '').trim();
-  if (!raw) return [];
-  const names = new Set<string>([raw]);
-  names.add(raw.startsWith('/') ? raw.slice(1) : `/${raw}`);
-  return [...names];
+function quoted(value: string): string {
+  return "'" + value.replace(/'/g, "''") + "'";
 }
 
 function xmlTag(block: string, tag: string): string {
@@ -449,48 +446,48 @@ function parseChangesetXml(raw: string): PlasticChangeset[] {
   return items;
 }
 
-async function findChangesets(
-  cwd: string,
-  where: string,
-  options: BranchHistoryOptions = {},
-): Promise<PlasticChangeset[]> {
-  const limit = options.limit ?? 50;
-  const skip = options.skip ?? 0;
-  const args = [
-    'find', 'changeset', `where ${where}`,
-    'order', 'by', 'date', 'desc',
-    'limit', String(limit),
-  ];
-  if (skip > 0) {
-    args.push('offset', String(skip));
+export async function findChangesets(cwd: string, query: HistoryQuery): Promise<PlasticChangeset[]> {
+  const conditions: string[] = [];
+  if (query.branches?.length) {
+    const branches = query.branches.map(branch => 'branch = ' + quoted(branch));
+    conditions.push('(' + branches.join(' or ') + ')');
   }
+  if (query.before !== undefined) conditions.push('changesetid < ' + query.before);
+  if (query.id !== undefined) conditions.push('changesetid = ' + query.id);
+  if (query.search) {
+    const match = query.search.match(/^(?:cs:)?(\d+)$/i);
+    conditions.push(match ? 'changesetid = ' + Number(match[1]) : 'comment like ' + quoted('%' + query.search + '%'));
+  }
+  const args = ['find', 'changeset'];
+  if (conditions.length) args.push('where ' + conditions.join(' and '));
+  args.push('order', 'by', 'changesetid', 'desc', 'limit', String(query.limit));
+  if (query.skip) args.push('offset', String(query.skip));
   args.push('--xml', '--nototal');
-  const raw = await exec(args, cwd);
-  return parseChangesetXml(raw);
+  return parseChangesetXml(await exec(args, cwd));
 }
 
-/** Recent changesets on a branch, newest first. */
-export async function getBranchChangesets(
-  cwd: string,
-  branch: string,
-  options: BranchHistoryOptions = {},
-): Promise<PlasticChangeset[]> {
-  const names = branchNameVariants(branch);
-  if (names.length === 0) {
-    log('[history] skip — empty branch');
-    return [];
-  }
+export async function listBranches(cwd: string) {
+  const raw = await exec(['find', 'branch', '--format={changeset}:{name}', '--nototal'], cwd);
+  return raw.split(/\r?\n/).filter(Boolean).map(line => {
+    const separator = line.indexOf(':');
+    return { revision: line.slice(0, separator), name: line.slice(separator + 1) };
+  });
+}
 
-  const where = names.map(n => `branch = '${sqlQuote(n)}'`).join(' or ');
-  try {
-    const items = await findChangesets(cwd, where, options);
-    log(`[history] ${items.length} changesets for ${names.join('|')}` +
-      (options.skip ? ` skip=${options.skip}` : ''));
-    return items;
-  } catch (e: any) {
-    log(`[history] find failed: ${e.message}`);
-    throw e;
+export async function mergeParents(cwd: string, items: PlasticChangeset[]): Promise<Map<number, number[]>> {
+  const parents = new Map<number, number[]>();
+  if (!items.length) return parents;
+  const targets = items.map(item => 'dstchangeset = ' + item.id);
+  const raw = await exec(['find', 'merge', 'where ' + targets.join(' or '), '--format={srcchangeset}:{dstchangeset}:{type}', '--nototal'], cwd);
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line) continue;
+    const [source, destination, type] = line.split(':');
+    if (type !== 'merge') continue;
+    const ids = parents.get(Number(destination)) ?? [];
+    ids.push(Number(source));
+    parents.set(Number(destination), ids);
   }
+  return parents;
 }
 
 /** Parent changeset id, when `{parent}` was missing from the list query. */
@@ -670,13 +667,8 @@ export async function getWorkspaceInfo(cwd: string): Promise<PlasticWorkspaceInf
       }
     }
 
-    const rootRaw = await exec(['gwp', '.', '--format={wkpath}'], cwd);
-    const root = rootRaw.trim();
-    if (!root) return undefined;
-
     log(`[info] branch=${branch || '(empty)'} cs=${changeset} repo=${repository || '(empty)'}`);
     return {
-      root,
       branch,
       changeset,
       repository: repository || 'default',

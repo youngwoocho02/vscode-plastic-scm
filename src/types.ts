@@ -26,7 +26,6 @@ export interface PlasticChange {
 }
 
 export interface PlasticWorkspaceInfo {
-  root: string;
   branch: string;
   changeset: number;
   repository: string;

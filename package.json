@@ -2,7 +2,12 @@
   "name": "plastic-scm-diff-viewer",
   "displayName": "Plastic SCM Diff Viewer",
   "description": "Multi-file diff viewer for Plastic SCM (Unity Version Control) — view all changes in a single scrollable diff editor",
-  "version": "0.1.13",
+  "version": "0.2.0",
+  "enabledApiProposals": [
+    "scmHistoryProvider",
+    "scmMultiDiffEditor",
+    "contribMultiDiffEditorMenus"
+  ],
   "publisher": "fedtop",
   "license": "MIT",
   "repository": {
@@ -139,6 +144,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "plasticDiff.refreshHistory",
+          "when": "plasticDiff.active"
+        },
         {
           "command": "plasticDiff.historyLoadMore",
           "when": "false"
@@ -281,13 +290,6 @@
         {
           "command": "plasticDiff.viewHistoryItem",
           "when": "view == plastic.history && viewItem == plasticHistoryCommit",
-          "group": "inline@1"
-        }
-      ],
-      "scm/historyItem/context": [
-        {
-          "command": "plasticDiff.viewHistoryItem",
-          "when": "scmProvider == plastic",
           "group": "inline@1"
         }
       ]
