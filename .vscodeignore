@@ -6,6 +6,5 @@ _upstream/**
 node_modules/**
 docs/**
 CLAUDE.md
-install.*
 dist/**
 !dist/extension.js
