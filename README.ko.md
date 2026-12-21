@@ -1,4 +1,4 @@
-# Plastic SCM Diff Viewer
+# Plastic SCM
 
 [English](./README.md)
 
@@ -25,18 +25,18 @@ Plastic SCM (Unity Version Control) 의 pending 변경 사항을 Git 스타일 d
 ### Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/youngwoocho02/plastic-scm-diff-viewer/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/youngwoocho02/vscode-plastic-scm/master/install.sh | sh
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/youngwoocho02/plastic-scm-diff-viewer/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/youngwoocho02/vscode-plastic-scm/master/install.ps1 | iex
 ```
 
 ### 기타 방법
 
-[Releases 페이지](https://github.com/youngwoocho02/plastic-scm-diff-viewer/releases)에서 `plastic-scm-diff-viewer.vsix` 를 직접 내려받아:
+[Releases 페이지](https://github.com/youngwoocho02/vscode-plastic-scm/releases)에서 `plastic-scm-diff-viewer.vsix` 를 직접 내려받아:
 
 ```bash
 code --install-extension plastic-scm-diff-viewer.vsix

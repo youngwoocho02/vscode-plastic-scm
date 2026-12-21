@@ -1,4 +1,4 @@
-# Plastic SCM Diff Viewer
+# Plastic SCM
 
 [한국어 문서](./README.ko.md)
 
@@ -25,18 +25,18 @@ VS Code extension for viewing Plastic SCM (Unity Version Control) pending change
 ### Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/youngwoocho02/plastic-scm-diff-viewer/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/youngwoocho02/vscode-plastic-scm/master/install.sh | sh
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/youngwoocho02/plastic-scm-diff-viewer/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/youngwoocho02/vscode-plastic-scm/master/install.ps1 | iex
 ```
 
 ### Other options
 
-Download `plastic-scm-diff-viewer.vsix` from the [Releases page](https://github.com/youngwoocho02/plastic-scm-diff-viewer/releases) and run:
+Download `plastic-scm-diff-viewer.vsix` from the [Releases page](https://github.com/youngwoocho02/vscode-plastic-scm/releases) and run:
 
 ```bash
 code --install-extension plastic-scm-diff-viewer.vsix

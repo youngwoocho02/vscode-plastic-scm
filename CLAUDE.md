@@ -1,4 +1,4 @@
-# plastic-scm-diff-viewer — CLAUDE 작업 가이드
+# vscode-plastic-scm — CLAUDE 작업 가이드
 
 ## 프로젝트 한 줄 요약
 
@@ -202,7 +202,7 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 
 ## 릴리즈 상태
 
-- GitHub: https://github.com/youngwoocho02/plastic-scm-diff-viewer (public)
+- GitHub: https://github.com/youngwoocho02/vscode-plastic-scm (public)
 - 최신 릴리즈: `v0.1.0` (로컬 개발 빌드: `0.1.11` — .private leftover 삭제)
 - 커밋 히스토리: squash된 단일 commit (개발 시행착오는 `docs/DEVELOPMENT.md`에 정리)
 

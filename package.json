@@ -1,7 +1,7 @@
 {
   "name": "plastic-scm-diff-viewer",
-  "displayName": "Plastic SCM Diff Viewer",
-  "description": "Multi-file diff viewer for Plastic SCM (Unity Version Control) — view all changes in a single scrollable diff editor",
+  "displayName": "Plastic SCM",
+  "description": "Explore Plastic SCM branches, history, merges and multi-file diffs in VS Code",
   "version": "0.2.0",
   "enabledApiProposals": [
     "scmHistoryProvider",
@@ -12,11 +12,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/youngwoocho02/plastic-scm-diff-viewer.git"
+    "url": "https://github.com/youngwoocho02/vscode-plastic-scm.git"
   },
-  "homepage": "https://github.com/youngwoocho02/plastic-scm-diff-viewer#readme",
+  "homepage": "https://github.com/youngwoocho02/vscode-plastic-scm#readme",
   "bugs": {
-    "url": "https://github.com/youngwoocho02/plastic-scm-diff-viewer/issues"
+    "url": "https://github.com/youngwoocho02/vscode-plastic-scm/issues"
   },
   "keywords": [
     "plastic",
@@ -295,7 +295,7 @@
       ]
     },
     "configuration": {
-      "title": "Plastic SCM Diff Viewer",
+      "title": "Plastic SCM",
       "properties": {
         "plasticDiff.cmPath": {
           "type": "string",
