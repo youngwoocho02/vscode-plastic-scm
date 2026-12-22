@@ -53,7 +53,7 @@ plasticScm.ts (SCM provider + 커맨드)
   └─ diffUris — Added/Deleted/Changed/Moved 별 URI 매핑
 
 identicalFilter.ts (phantom CH 판정)
-  └─ normalizeText — project-maid line-ending-normalize와 동일 LF 정규화
+  └─ normalizeText — 줄바꿈을 LF로 통일
   └─ compareChangedToHead — 바이트 동일 또는 LF 정규화 텍스트 동일
   └─ findIdenticalChanges — 뷰 필터 무시, Changed pending 전체 스캔
 
@@ -143,7 +143,7 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 
 ### `identicalFilter.ts`
 
-- **판정은 project-maid `plastic-identical-cleanup`과 맞출 것**. BOM·혼합 EOL·줄끝 공백·마지막 개행 차이는 identical. 바이너리·에셋은 바이트 비교만.
+- 텍스트의 BOM·혼합 EOL·줄끝 공백·마지막 개행 차이는 identical. 바이너리·에셋은 바이트 비교만.
 - **head fetch는 `getFileContentBuffer`/`getFileContent`만 사용**. 직접 `execBuffer(['cat', ...])` 호출 금지.
 - **Changed pending 전체 대상**. SCM 뷰 필터(hideMetaFiles 등)는 적용하지 않음. Added/Deleted/Moved/Private는 skip.
 

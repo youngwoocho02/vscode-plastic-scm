@@ -8,12 +8,15 @@ function check(name: string, ok: boolean, detail: string): void {
     process.exitCode = 1;
     return;
   }
-  console.log(`ok ${name}: ${detail}`);
+  console.log(`ok ${name}`);
 }
 
-const header = '/main/beta/optimization/extreme-struct-opt@MaidCafeSimulator/ProjectMaid@Accelix@unity (cs:13507 - head)\n';
-const wi = 'Branch /main/beta/optimization/extreme-struct-opt@MaidCafeSimulator/ProjectMaid@Accelix@unity\n';
-const legacy = 'cs:13507@rep:MaidCafeSimulator/ProjectMaid@repserver:Accelix@unity\n';
+const branch = '/main/feature/editor/new-panel';
+const repository = 'Samples/Example';
+const selector = `${branch}@${repository}@ExampleOrg@unity`;
+const header = `${selector} (cs:12345 - head)\n`;
+const wi = `Branch ${selector}\n`;
+const legacy = `cs:12345@rep:${repository}@repserver:ExampleOrg@unity\n`;
 const oldBr = 'br:/main/beta cs:99 rep:Foo\n';
 
 const h = parseStatusHeader(header);
@@ -24,12 +27,12 @@ const spaced = '/main/art review@Example@server';
 check('branch with spaces', parseWorkspaceInfoLine('Branch ' + spaced).branch === '/main/art review'
   && parseStatusHeader(spaced + ' (cs:7)').branch === '/main/art review', spaced);
 
-check('header branch', h.branch === '/main/beta/optimization/extreme-struct-opt', h.branch);
-check('header cs', h.changeset === 13507, String(h.changeset));
-check('header repo', h.repository === 'MaidCafeSimulator/ProjectMaid', h.repository);
-check('wi branch', w.branch === '/main/beta/optimization/extreme-struct-opt', w.branch);
-check('wi repo', w.repository === 'MaidCafeSimulator/ProjectMaid', w.repository);
-check('legacy cs', l.changeset === 13507 && l.branch === '', `${l.branch}|${l.changeset}`);
+check('header branch', h.branch === branch, h.branch);
+check('header cs', h.changeset === 12345, String(h.changeset));
+check('header repo', h.repository === repository, h.repository);
+check('wi branch', w.branch === branch, w.branch);
+check('wi repo', w.repository === repository, w.repository);
+check('legacy cs', l.changeset === 12345 && l.branch === '', `${l.branch}|${l.changeset}`);
 check('old br:', o.branch === '/main/beta' && o.changeset === 99, `${o.branch}|${o.changeset}`);
 
 const wk = process.argv[2];
@@ -38,8 +41,6 @@ const liveHeader = execFileSync('cm', ['status', '--header'], { cwd: wk, encodin
 const liveWi = execFileSync('cm', ['wi'], { cwd: wk, encoding: 'utf8' });
 const liveH = parseStatusHeader(liveHeader);
 const liveW = parseWorkspaceInfoLine(liveWi);
-console.log(`live header raw: ${liveHeader.trim()}`);
-console.log(`live wi raw: ${liveWi.trim()}`);
 check('live header branch', liveH.branch.startsWith('/'), `${liveH.branch} cs=${liveH.changeset}`);
 check('live wi branch', liveW.branch === liveH.branch, `${liveW.branch}`);
 check('live not unknown', liveH.branch !== 'unknown' && liveH.branch.length > 0, liveH.branch);
