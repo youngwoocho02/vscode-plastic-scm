@@ -67,7 +67,8 @@ plasticCli.ts (cm 프로세스 + 캐시)
   └─ enqueueCm — 4-slot 세마포어 (workspace lock 회피)
   └─ catCached — 4단 lookup (memory cache → in-flight → disk cache → new cm cat)
   └─ _contentCache Map<ref\0path, Buffer> — immutable, 무효화 없음
-  └─ catBytes — `cm cat --file`로 원본 바이트 수신 (화면 출력은 글자로 재변환되어 이미지·UTF-16이 깨짐)
+  └─ catBytes — 요청을 묶어 `cm cat` 한 번으로 원본 바이트를 파일에 수신 (화면 출력은 글자로 재변환되어 이미지·UTF-16이 깨짐)
+  └─ execWhenFree — 다른 `cm`이 작업 공간 락을 쥐고 있으면 풀릴 때까지 재시도
   └─ getFileContentBuffer — 열린 diff의 base content를 lazy fetch/cache
   └─ diskContentCache — VS Code globalStorage 기반 changeset cache
 

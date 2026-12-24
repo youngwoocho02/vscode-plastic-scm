@@ -36,7 +36,8 @@
   ],
   "activationEvents": [
     "workspaceContains:.plastic",
-    "workspaceContains:**/.plastic"
+    "workspaceContains:**/.plastic",
+    "onFileSystem:plastic"
   ],
   "main": "./dist/extension.js",
   "contributes": {

@@ -229,7 +229,7 @@ function execRaw(args: string[], cwd: string): Promise<string> {
 function exec(args: string[], cwd: string): Promise<string> {
   return enqueueCm(async () => {
     const tAcquired = Date.now();
-    log(`[cm] start: ${args.join(' ')}`);
+    log(`[cm] start: ${args.slice(0, 12).join(' ')}${args.length > 12 ? ` … (${args.length} arguments)` : ''}`);
     try {
       const out = await execRaw(args, cwd);
       log(`[cm]   done: ${args[0]} in ${Date.now() - tAcquired}ms (${out.length}B)`);
@@ -254,16 +254,78 @@ export async function tryCm(
   }
 }
 
-/** Exact bytes of a revision. `cm cat` re-encodes what it prints as text; only `--file` keeps the original bytes. */
-async function catBytes(cwd: string, spec: string): Promise<Buffer> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plastic-cat-'));
+interface CatRequest {
+  spec: string;
+  resolve(content: Buffer): void;
+  reject(error: Error): void;
+}
+
+const CAT_BATCH = 24;
+/** Requests by workspace that arrived in the last few milliseconds. */
+const _catQueues = new Map<string, CatRequest[]>();
+
+/**
+ * Exact bytes of a revision. `cm cat` re-encodes what it prints as text; only writing to a file keeps the original bytes.
+ *
+ * Starting `cm` takes far longer than reading one file, so requests that arrive together share one command.
+ */
+function catBytes(cwd: string, spec: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const request = { spec, resolve, reject };
+    const queue = _catQueues.get(cwd);
+    if (queue) {
+      queue.push(request);
+      return;
+    }
+    _catQueues.set(cwd, [request]);
+    setTimeout(() => {
+      const requests = _catQueues.get(cwd)!;
+      _catQueues.delete(cwd);
+      // `;` separates a revision from its output file, so a path that contains one cannot share a command.
+      for (const r of requests.filter(r => r.spec.includes(';'))) void catBatch(cwd, [r]);
+      const shared = requests.filter(r => !r.spec.includes(';'));
+      while (shared.length) void catBatch(cwd, shared.splice(0, CAT_BATCH));
+    }, 10);
+  });
+}
+
+async function catBatch(cwd: string, batch: CatRequest[]): Promise<void> {
+  let dir: string | undefined;
   try {
-    const file = path.join(dir, 'content');
-    await exec(['cat', spec, `--file=${file}`], cwd);
-    return await fs.readFile(file);
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plastic-cat-'));
+    const files = batch.map((_, i) => path.join(dir!, String(i)));
+    const args = batch.length === 1
+      ? [batch[0].spec, `--file=${files[0]}`]
+      : batch.map((r, i) => `${r.spec};${files[i]}`);
+    await execWhenFree(['cat', ...args], cwd);
+    await Promise.all(batch.map(async (r, i) => r.resolve(await fs.readFile(files[i]))));
+  } catch (e: any) {
+    // A failed command does not say which files are complete, so narrow it down to the revision that fails.
+    // A workspace that stays busy fails for all of them.
+    const half = Math.ceil(batch.length / 2);
+    if (batch.length === 1 || isBusy(e)) batch.forEach(r => r.reject(e));
+    else await Promise.all([catBatch(cwd, batch.slice(0, half)), catBatch(cwd, batch.slice(half))]);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 })
-      .catch(e => log(`[cm] temp cleanup failed ${dir}: ${e.message}`));
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 })
+        .catch(e => log(`[cm] temp cleanup failed ${dir}: ${e.message}`));
+    }
+  }
+}
+
+const BUSY_TIMEOUT_MS = 60_000;
+const isBusy = (e: Error) => /workspace .* is busy/i.test(e.message);
+
+/** Another `cm` or Plastic app can hold the workspace lock for seconds. Wait for it instead of reporting the file as unreadable. */
+async function execWhenFree(args: string[], cwd: string): Promise<string> {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return await exec(args, cwd);
+    } catch (e: any) {
+      if (!isBusy(e) || Date.now() > deadline) throw e;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
   }
 }
 

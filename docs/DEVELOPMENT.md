@@ -172,6 +172,8 @@ async function enqueueCm<T>(task: () => Promise<T>): Promise<T> {
 
 이후 경합 0. 이 경험에서 **로컬 재현 가능한 테스트 없이는 추측하지 말 것**이라는 교훈을 얻음. 이 버그가 드러나기까지 내가 URI 인코딩만 세 번 바꿨다.
 
+**다른 프로세스와의 경합**: 세마포어는 확장 안의 호출만 조절한다. `cm status`나 Plastic 앱이 락을 쥐고 있으면 `cm cat`은 약 3초 뒤 `The workspace ... is busy. Try later`로 실패하고, VS Code는 읽지 못한 파일을 글자 파일이어도 **Binary file changed**로 표시한다. 그래서 `execWhenFree`가 락이 풀릴 때까지 0.5초 간격으로 최대 60초 재시도한다.
+
 ### 3.6 캐시 넣었다 뺐다
 
 한 번은 in-memory content cache를 넣었다가 사용자가 "단순하게 해줘"라고 해서 뺐다. 그 결과 Multi Diff 오픈이 느려져서 다시 넣음. **그 과정에서 깨달은 것**:
@@ -204,6 +206,8 @@ const _contentCache = new Map<string, Buffer>();  // key: "cs:N\0absPath"
 1. **refresh 중 base 선조회 제거**: refresh는 status-only로 유지해서 목록 갱신이 `cm cat` 폭증을 일으키지 않게 한다.
 
 2. **메모리 + 디스크 콘텐츠 캐시**: 실제 diff로 열린 파일만 lazy fetch하고, 결과를 세션/재시작 이후 재사용한다.
+
+**묶음 요청**: `cm cat` 비용은 대부분 프로세스 시작이다. 파일 1개는 1.6초, 6개를 한 명령으로 받으면 2.1초다. `catBytes`는 10ms 안에 들어온 요청을 24개씩 묶어 `cm cat "판본;출력 파일" ...` 한 번으로 받는다. 묶음이 실패하면 어느 파일이 온전한지 알 수 없으므로 반씩 나눠 다시 받아 실패한 판본만 가려낸다. 캐시 없이 변경 파일 28개를 여는 데 약 5초가 걸린다.
 
 결과: refresh는 status 비용만 낸다. Multi Diff 첫 오픈은 열린 파일 수만큼 느릴 수 있지만, 한 번 열린 파일은 이후 cm 호출 없이 표시된다.
 
@@ -258,7 +262,7 @@ Plastic GUI가 빠른 건 연결을 amortize하기 때문이다. CLI 기반 확�
   총 약                     ~3s
 
 Multi Diff 클릭 (cold):
-  열린 파일 base lazy fetch  파일 수 × cm cat / parallel 4
+  열린 파일 base lazy fetch  24개씩 묶은 cm cat / parallel 4
   VSCode 창 렌더            ≈ 0.5s
 
 Multi Diff 클릭 (warm):
@@ -313,7 +317,8 @@ plasticCli.ts
   ├─ 디스크 콘텐츠 캐시: globalStorageUri/plastic-diff-cache/v2/<workspaceHash>/cs-*/files
   ├─ enqueueCm semaphore (CM_CONCURRENCY = 4)
   ├─ catCached() — 캐시 통과하는 cm cat
-  ├─ catBytes() — cm cat --file로 원본 바이트 수신 (화면 출력은 글자로 재변환됨)
+  ├─ catBytes() — 요청을 묶어 cm cat으로 원본 바이트를 파일에 수신 (화면 출력은 글자로 재변환됨)
+  ├─ execWhenFree() — 작업 공간 락이 풀릴 때까지 재시도
   ├─ getPendingChangesRaw() — cm status 파싱
   ├─ getWorkspaceInfo() — 브랜치/레포/cs/root
   └─ getChangesetDiff() — cm diff cs:X cs:Y 파싱
@@ -412,7 +417,9 @@ base64/JSON 같은 복잡한 인코딩은 VSCode Uri 클래스와 왕복에서 �
 
 `cm cat`은 화면 출력을 글자로 재변환하므로(`--raw`도 동일) 이미지와 UTF-16 파일이 손상된다. `--file`로 받은 원본 바이트를 읽기 전용 FileSystemProvider가 그대로 넘기고, 글자 해석과 이미지 표시는 VS Code가 맡는다.
 
-VS Code의 이미지 비교는 빈 쪽을 불러오기 오류로 표시한다. 그래서 `diffUris`는 추가·삭제된 이미지의 없는 쪽을 `undefined`로 두고, 목록에서는 `vscode.open`으로 연다. Multi Diff 목록은 이미지를 직접 표시하지 않고 수정된 이미지에만 **Open Diff** 버튼을 제공한다.
+VS Code의 이미지 비교는 빈 쪽을 불러오기 오류로 표시한다. 그래서 `diffUris`는 추가·삭제된 이미지의 없는 쪽을 `undefined`로 두고, 목록에서는 `vscode.open`으로 연다. Multi Diff 목록은 이미지를 직접 표시하지 않고 수정된 이미지에만 **Open Diff** 버튼을 제공한다. 이 한계는 VS Code 자체의 것이라 이 확장에서 다루지 않는다.
+
+창을 다시 열면 VS Code가 비교 탭을 확장보다 먼저 복원한다. `onFileSystem:plastic` 활성화 이벤트가 있어야 복원된 탭이 확장을 기다린다.
 
 ### 6.4 네트워크 품질 의존
 
