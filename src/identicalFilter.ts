@@ -69,22 +69,16 @@ function extOf(filePath: string): string {
   return path.posix.extname(normalized).toLowerCase();
 }
 
-function decodeText(data: Buffer): string {
-  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
-    return data.subarray(2).toString('utf16le');
+/** Decodes UTF-16 with a BOM, otherwise UTF-8. Undefined when the bytes are not valid in that encoding. */
+function decodeText(data: Buffer): { encoding: string; text: string } | undefined {
+  const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le'
+    : data[0] === 0xfe && data[1] === 0xff ? 'utf-16be'
+    : 'utf-8';
+  try {
+    return { encoding, text: new TextDecoder(encoding, { fatal: true }).decode(data) };
+  } catch {
+    return undefined;
   }
-  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
-    const swapped = Buffer.allocUnsafe(data.length - 2);
-    for (let i = 2; i + 1 < data.length; i += 2) {
-      swapped[i - 2] = data[i + 1];
-      swapped[i - 1] = data[i];
-    }
-    return swapped.toString('utf16le');
-  }
-  if (data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {
-    return data.subarray(3).toString('utf8');
-  }
-  return data.toString('utf8');
 }
 
 /**
@@ -149,19 +143,16 @@ export async function compareChangedToHead(
     return 'skip';
   }
 
-  if (workspaceBuf.equals(headBuf)) {
-    return 'identical';
-  }
-  if (looksBinary(change.path, workspaceBuf) || looksBinary(change.path, headBuf)) {
-    return 'different';
-  }
+  return isIdentical(change.path, workspaceBuf, headBuf) ? 'identical' : 'different';
+}
 
-  const workspaceText = normalizeText(decodeText(workspaceBuf));
-  const headNormalized = normalizeText(decodeText(headBuf));
-  if (workspaceText === headNormalized) {
-    return 'identical';
-  }
-  return 'different';
+/** Cleanup undoes files this accepts, so bytes that cannot be read as the same encoding count as different. */
+export function isIdentical(filePath: string, a: Buffer, b: Buffer): boolean {
+  if (a.equals(b)) return true;
+  if (looksBinary(filePath, a) || looksBinary(filePath, b)) return false;
+  const left = decodeText(a);
+  const right = decodeText(b);
+  return !!left && !!right && left.encoding === right.encoding && normalizeText(left.text) === normalizeText(right.text);
 }
 
 async function mapConcurrent<T, R>(
