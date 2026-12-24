@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const MAX_CHANGESET_DIRS = 10;
 
 let cacheRoot: string | undefined;
@@ -98,10 +98,16 @@ async function updateIndex(csDir: string, fileName: string, ref: string, filePat
 
 export function configureDiskContentCache(globalStorageUri: vscode.Uri, workspaceRoot: string): void {
   const workspaceHash = hash(normalizePath(workspaceRoot)).slice(0, 16);
-  cacheRoot = path.join(globalStorageUri.fsPath, 'plastic-diff-cache', CACHE_VERSION, workspaceHash);
+  const versions = path.join(globalStorageUri.fsPath, 'plastic-diff-cache');
+  cacheRoot = path.join(versions, CACHE_VERSION, workspaceHash);
   enqueueMaintenance(async () => {
     await fs.mkdir(cacheRoot!, { recursive: true });
     await pruneDiskContentCache();
+  });
+  enqueueMaintenance(async () => {
+    for (const name of await fs.readdir(versions)) {
+      if (name !== CACHE_VERSION) await fs.rm(path.join(versions, name), { recursive: true, force: true });
+    }
   });
 }
 

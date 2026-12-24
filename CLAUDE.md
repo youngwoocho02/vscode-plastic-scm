@@ -67,11 +67,13 @@ plasticCli.ts (cm 프로세스 + 캐시)
   └─ enqueueCm — 4-slot 세마포어 (workspace lock 회피)
   └─ catCached — 4단 lookup (memory cache → in-flight → disk cache → new cm cat)
   └─ _contentCache Map<ref\0path, Buffer> — immutable, 무효화 없음
-  └─ getFileContent — 열린 diff의 base content를 lazy fetch/cache
+  └─ catBytes — `cm cat --file`로 원본 바이트 수신 (화면 출력은 글자로 재변환되어 이미지·UTF-16이 깨짐)
+  └─ getFileContentBuffer — 열린 diff의 base content를 lazy fetch/cache
   └─ diskContentCache — VS Code globalStorage 기반 changeset cache
 
 contentProvider.ts (VSCode 인터페이스)
-  └─ plastic:// URI → parsePlasticUri → getFileContent → cache/cm cat
+  └─ PlasticContentProvider (읽기 전용 FileSystemProvider)
+  └─ plastic:// URI → parsePlasticUri → getFileContentBuffer → cache/cm cat
 ```
 
 ## 주요 개념
@@ -100,7 +102,7 @@ npx tsc --noEmit
 
 ### 패키징과 설치 검증
 
-`npm run package`는 타입 검사, 상태 헤더 파싱 시험, 빌드 후 `dist/plastic-scm-diff-viewer.vsix`를 만든다.
+`npm run package`는 타입 검사, 상태 헤더 파싱·동일 판정 시험, 빌드 후 `dist/plastic-scm-diff-viewer.vsix`를 만든다.
 
 ```bash
 npm run package
@@ -132,8 +134,8 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 ### `plasticCli.ts`
 
 - **세마포어 limit 6 이상 올리지 말 것** — workspace lock 실패. 로컬 벤치(단독 cm cat)는 6까지 safe지만 실전에선 `cm status`와 겹쳐서 flake. 실측 증거 있음.
-- **catCached는 반드시 사용**. 직접 `execBuffer(['cat', ...])` 호출은 캐시·in-flight coalesce를 우회하므로 중복 요청 발생.
-- refresh 중 대량 `cm cat`을 **기본 경로에** 추가하지 말 것. identical pending cleanup 버튼만 예외 — `findIdenticalChanges`가 `getFileContent`/`catCached` 경유.
+- **catCached는 반드시 사용**. 직접 `catBytes` 호출은 캐시·in-flight coalesce를 우회하므로 중복 요청 발생.
+- refresh 중 대량 `cm cat`을 **기본 경로에** 추가하지 말 것. identical pending cleanup 버튼만 예외 — `findIdenticalChanges`가 `getFileContentBuffer`/`catCached` 경유.
 
 ### `plasticScm.ts`
 
@@ -143,8 +145,9 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 
 ### `identicalFilter.ts`
 
-- 텍스트의 BOM·혼합 EOL·줄끝 공백·마지막 개행 차이는 identical. 바이너리·에셋은 바이트 비교만.
-- **head fetch는 `getFileContentBuffer`/`getFileContent`만 사용**. 직접 `execBuffer(['cat', ...])` 호출 금지.
+- 텍스트의 UTF-8 BOM·혼합 EOL·줄끝 공백·마지막 개행 차이는 identical. 바이너리·에셋은 바이트 비교만.
+- **인코딩이 다르거나 해석할 수 없는 바이트는 different**. identical 판정은 `cm undo`로 이어지므로 확실할 때만 인정. 기준은 `scripts/check-identical.ts`에 고정.
+- **head fetch는 `getFileContentBuffer`만 사용**. 직접 `catBytes` 호출 금지.
 - **Changed pending 전체 대상**. SCM 뷰 필터(hideMetaFiles 등)는 적용하지 않음. Added/Deleted/Moved/Private는 skip.
 
 ### `identicalCleanup.ts`
@@ -156,7 +159,7 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 ### `contentProvider.ts`
 
 - **`uri.fsPath` 대신 `uri.path` 사용**. fsPath는 non-file 스킴에서 플랫폼별 path 변환으로 꼬일 수 있음 (실제 버그 있었음).
-- **EMPTY_REF 체크 먼저**. EMPTY_REF면 즉시 `''` 반환 — cm cat 호출 안 함.
+- **EMPTY_REF 체크 먼저**. EMPTY_REF면 즉시 빈 바이트 반환 — cm cat 호출 안 함.
 
 ### `types.ts:toPlasticUri` / `parsePlasticUri`
 
@@ -172,7 +175,7 @@ VSCode에서 `View → Output → Plastic SCM Diff` 드롭다운 선택.
 | `cm cat` 1회 | 2~4초 (네트워크 왕복, Unity DevOps Cloud) |
 
 **네트워크가 본질적 병목**. 줄이려면:
-- 디스크 캐시는 `context.globalStorageUri/plastic-diff-cache/v1/<workspaceHash>/cs-<num>` 아래 최근 10개 changeset 폴더만 유지한다.
+- 디스크 캐시는 `context.globalStorageUri/plastic-diff-cache/v2/<workspaceHash>/cs-<num>` 아래 최근 10개 changeset 폴더만 유지한다.
 - **cm shell 인터랙티브 모드** — 프로세스/연결 재사용. 복잡도 큼.
 
 ## 관련 문서

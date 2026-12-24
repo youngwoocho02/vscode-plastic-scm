@@ -17,6 +17,7 @@ Review Unity Version Control (Plastic SCM) changes in VS Code’s **Source Contr
 Open a Plastic workspace and select **Source Control**. The extension uses the `cm` command on your PATH. Set `plasticDiff.cmPath` if the executable lives elsewhere.
 
 - Run **View All Changes (Multi Diff)** to review pending files together. Collapse each diff as you finish it.
+- Select an image to compare both versions side by side. An added or deleted image opens on its own. **View All Changes** lists images without a preview; choose **Open Diff** on a modified one to see it.
 - Use **Filter Changes…** to narrow the list. Unity `.meta` files and moves with unchanged content are hidden by default. Turn off `plasticDiff.hideMetaFiles` or `plasticDiff.hidePureRenames` to include them.
 - The list refreshes every 10 seconds. Set `plasticDiff.autoRefreshInterval` in milliseconds, or use `0` for manual refresh. File contents load when you open a diff.
 

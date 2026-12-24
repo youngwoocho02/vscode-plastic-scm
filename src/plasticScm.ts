@@ -18,8 +18,8 @@ import { runIdenticalCleanup } from './identicalCleanup';
 import { runPrivateCleanup } from './privateCleanup';
 
 interface DiffUris {
-  originalUri: vscode.Uri;
-  modifiedUri: vscode.Uri;
+  originalUri?: vscode.Uri;
+  modifiedUri?: vscode.Uri;
 }
 
 /** SourceControlResourceState extended with the proposed multi-diff fields. */
@@ -27,6 +27,9 @@ type MultiDiffResourceState = vscode.SourceControlResourceState & {
   multiDiffEditorOriginalUri?: vscode.Uri;
   multiFileDiffEditorModifiedUri?: vscode.Uri;
 };
+
+/** Files VS Code opens as pictures. It shows an empty side as a load error, so the missing side of a picture has no URI. */
+const IMAGE = /\.(?:jpe?g|jpe|png|bmp|gif|ico|webp|avif|svg)$/i;
 
 /**
  * Read-only Plastic SCM integration: shows pending changes in the SCM view
@@ -99,7 +102,7 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     this.contentProvider = new PlasticContentProvider(workspaceRoot);
     this.history = this.registerHistory();
     this.disposables.push(
-      vscode.workspace.registerTextDocumentContentProvider('plastic', this.contentProvider),
+      vscode.workspace.registerFileSystemProvider('plastic', this.contentProvider, { isCaseSensitive: true, isReadonly: true }),
       this.history,
     );
 
@@ -386,12 +389,14 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
     const absPath = this.absOf(change.path);
     const oldAbs = change.oldPath ? this.absOf(change.oldPath) : absPath;
 
+    const missing = IMAGE.test(absPath) ? undefined : toPlasticUri(absPath, EMPTY_REF);
+
     const originalUri = (change.status === ChangeStatus.Added || change.status === ChangeStatus.Private)
-      ? toPlasticUri(absPath, EMPTY_REF)
+      ? missing
       : toPlasticUri(oldAbs, originalRef);
 
     const modifiedUri = change.status === ChangeStatus.Deleted
-      ? toPlasticUri(absPath, EMPTY_REF)
+      ? missing
       : (modifiedRef === null
           ? vscode.Uri.file(absPath)
           : toPlasticUri(absPath, modifiedRef));
@@ -431,11 +436,9 @@ export class PlasticScmProvider implements vscode.Disposable, vscode.QuickDiffPr
         tooltip: this.statusLabel(change),
         iconPath: this.statusIcon(change.status),
       },
-      command: {
-        title: 'Open Diff',
-        command: 'vscode.diff',
-        arguments: [originalUri, modifiedUri, this.diffTitle(change, absPath)],
-      },
+      command: originalUri && modifiedUri
+        ? { title: 'Open Diff', command: 'vscode.diff', arguments: [originalUri, modifiedUri, this.diffTitle(change, absPath)] }
+        : { title: 'Open Image', command: 'vscode.open', arguments: [originalUri ?? modifiedUri] },
       // Proposed multi-diff API — available on recent VSCode versions
       multiDiffEditorOriginalUri: originalUri,
       multiFileDiffEditorModifiedUri: modifiedUri,

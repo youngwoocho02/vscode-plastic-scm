@@ -1,4 +1,6 @@
 import { execFile } from 'child_process';
+import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChangeStatus, PlasticChange, PlasticChangeset, PlasticWorkspaceInfo } from './types';
@@ -148,7 +150,7 @@ async function catCached(cwd: string, filePath: string, ref: string): Promise<Bu
         return diskHit;
       }
 
-      const buf = await execBuffer(['cat', `${cmPath}#${ref}`], cwd);
+      const buf = await catBytes(cwd, `${cmPath}#${ref}`);
       if (mayPopulateCache && _cacheGeneration === generation) {
         _contentCache.set(key, buf);
         const diskWrite = writeDiskContent(ref, cmPath, buf)
@@ -207,16 +209,15 @@ async function enqueueCm<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-function execRaw(args: string[], cwd: string, encoding: 'utf8' | 'buffer'): Promise<string | Buffer> {
+function execRaw(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       _cmPath,
       args,
-      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: encoding as BufferEncoding },
+      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout, stderr) => {
         if (err) {
-          const msg = Buffer.isBuffer(stderr) ? stderr.toString() : String(stderr || '');
-          reject(new Error(`cm ${args[0]} failed: ${msg || err.message}`));
+          reject(new Error(`cm ${args[0]} failed: ${stderr || err.message}`));
           return;
         }
         resolve(stdout);
@@ -230,7 +231,7 @@ function exec(args: string[], cwd: string): Promise<string> {
     const tAcquired = Date.now();
     log(`[cm] start: ${args.join(' ')}`);
     try {
-      const out = (await execRaw(args, cwd, 'utf8')) as string;
+      const out = await execRaw(args, cwd);
       log(`[cm]   done: ${args[0]} in ${Date.now() - tAcquired}ms (${out.length}B)`);
       return out;
     } catch (e: any) {
@@ -253,21 +254,17 @@ export async function tryCm(
   }
 }
 
-/** Raw stdout Buffer — for binary-safe comparison. */
-function execBuffer(args: string[], cwd: string): Promise<Buffer> {
-  return enqueueCm(async () => {
-    const tAcquired = Date.now();
-    log(`[cm] start: ${args.join(' ')}`);
-    try {
-      const out = await execRaw(args, cwd, 'buffer');
-      const buf = Buffer.isBuffer(out) ? out : Buffer.from(String(out), 'utf8');
-      log(`[cm]   done: ${args[0]} in ${Date.now() - tAcquired}ms (${buf.length}B)`);
-      return buf;
-    } catch (e: any) {
-      log(`[cm]   FAIL: ${args[0]} in ${Date.now() - tAcquired}ms — ${e.message.slice(0, 120)}`);
-      throw e;
-    }
-  });
+/** Exact bytes of a revision. `cm cat` re-encodes what it prints as text; only `--file` keeps the original bytes. */
+async function catBytes(cwd: string, spec: string): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plastic-cat-'));
+  try {
+    const file = path.join(dir, 'content');
+    await exec(['cat', spec, `--file=${file}`], cwd);
+    return await fs.readFile(file);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 })
+      .catch(e => log(`[cm] temp cleanup failed ${dir}: ${e.message}`));
+  }
 }
 
 export async function getPendingChangesRaw(cwd: string, baseCs: number): Promise<PlasticChange[]> {
@@ -624,17 +621,6 @@ export async function uncoPendingPaths(
 /** Get file content at a specific revision (cached). */
 export async function getFileContentBuffer(cwd: string, filePath: string, ref: string): Promise<Buffer> {
   return catCached(cwd, filePath, ref);
-}
-
-/** Get file content at a specific revision as UTF-8 text (cached). */
-export async function getFileContent(cwd: string, filePath: string, ref: string): Promise<string> {
-  try {
-    const buf = await getFileContentBuffer(cwd, filePath, ref);
-    return buf.toString('utf8');
-  } catch (e: any) {
-    log(`cat ${filePath}#${ref} failed: ${e.message}`);
-    throw e;
-  }
 }
 
 // ---------- Workspace metadata ----------

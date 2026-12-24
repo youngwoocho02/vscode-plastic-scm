@@ -115,7 +115,7 @@ arguments: originalUri && modifiedUri
 Added는 originalUri가 없음(`undefined`), Deleted는 modifiedUri가 없음. 둘 중 하나라도 없으면 `arguments: undefined` → `vscode.diff`에 인자 없이 호출 → no-op. **Git은 "없는 쪽"을 빈 문서로 표시**한다.
 
 **해결**: `EMPTY_REF` 센티널 도입.
-- Added → 좌측 `plastic://?ref=__empty__` (provider가 `''` 반환), 우측 `file://`
+- Added → 좌측 `plastic://?ref=__empty__` (provider가 빈 내용 반환), 우측 `file://`
 - Deleted → 좌측 `plastic://?ref=cs:N`, 우측 `plastic://?ref=__empty__`
 - Multi Diff 리소스도 동일 규칙
 
@@ -159,7 +159,7 @@ limit=8:  ~80% ok, 5s    ← flaky
 limit=13: ~85% ok, 4s    ← 기존 Promise.all
 ```
 
-**해결**: 세마포어로 cm 프로세스 동시 실행 **4개로 제한**. 모든 `exec`/`execBuffer`가 세마포어 통과.
+**해결**: 세마포어로 cm 프로세스 동시 실행 **4개로 제한**. 모든 `exec`가 세마포어 통과.
 
 ```ts
 const CM_CONCURRENCY = 4;
@@ -305,14 +305,15 @@ plasticScm.ts  (SCM provider + 커맨드 핸들러)
   ├─ viewChangesetDiff() — 두 cs 간 diff
   └─ lastSnapshot 캐시 (changes/baseCs/branch/time 원자 교체)
 
-contentProvider.ts  (TextDocumentContentProvider)
-  └─ plastic:// URI → parsePlasticUri → getFileContent → 문자열 반환
+contentProvider.ts  (읽기 전용 FileSystemProvider)
+  └─ plastic:// URI → parsePlasticUri → getFileContentBuffer → 원본 바이트 반환
 
 plasticCli.ts
   ├─ _contentCache: Map<"cs:N\0path", Buffer>
-  ├─ 디스크 콘텐츠 캐시: globalStorageUri/plastic-diff-cache/v1/<workspaceHash>/cs-*/files
+  ├─ 디스크 콘텐츠 캐시: globalStorageUri/plastic-diff-cache/v2/<workspaceHash>/cs-*/files
   ├─ enqueueCm semaphore (CM_CONCURRENCY = 4)
   ├─ catCached() — 캐시 통과하는 cm cat
+  ├─ catBytes() — cm cat --file로 원본 바이트 수신 (화면 출력은 글자로 재변환됨)
   ├─ getPendingChangesRaw() — cm status 파싱
   ├─ getWorkspaceInfo() — 브랜치/레포/cs/root
   └─ getChangesetDiff() — cm diff cs:X cs:Y 파싱
@@ -409,7 +410,9 @@ base64/JSON 같은 복잡한 인코딩은 VSCode Uri 클래스와 왕복에서 �
 
 ### 6.3 Binary 파일 지원
 
-`getFileContent`는 Buffer를 `.toString('utf8')`로 변환해서 VSCode provider에 반환. 바이너리 파일(이미지, fbx 등)은 UTF-8 decode 과정에서 손상. VSCode Multi Diff도 바이너리를 잘 다루지 못해서 실용적 영향은 적지만, 근본적으로는 `arrayBuffer` 기반 provider가 필요.
+`cm cat`은 화면 출력을 글자로 재변환하므로(`--raw`도 동일) 이미지와 UTF-16 파일이 손상된다. `--file`로 받은 원본 바이트를 읽기 전용 FileSystemProvider가 그대로 넘기고, 글자 해석과 이미지 표시는 VS Code가 맡는다.
+
+VS Code의 이미지 비교는 빈 쪽을 불러오기 오류로 표시한다. 그래서 `diffUris`는 추가·삭제된 이미지의 없는 쪽을 `undefined`로 두고, 목록에서는 `vscode.open`으로 연다. Multi Diff 목록은 이미지를 직접 표시하지 않고 수정된 이미지에만 **Open Diff** 버튼을 제공한다.
 
 ### 6.4 네트워크 품질 의존
 
@@ -461,8 +464,7 @@ Plastic GUI가 빠른 건 영구 연결이 있기 때문. CLI를 감싼 확장�
 
 1. **`cm shell` interactive 모드** — 매 호출 3초 → 수백 ms 가능성. 복잡도 큼.
 2. **Moved 파일 oldPath 복원** — `cm find` 또는 history로 조회. 사용자가 MV 많이 쓰면 필요.
-3. **Binary 파일 처리** — provider를 arrayBuffer 기반으로.
-4. **Multi-workspace 지원** — 현재는 첫 번째 Plastic root만. Unity multi-package 구조에서 필요할 수 있음.
+3. **Multi-workspace 지원** — 현재는 첫 번째 Plastic root만. Unity multi-package 구조에서 필요할 수 있음.
 
 지금은 사용자 1명(나 자신)의 실용 범위를 충족해서 멈춘 상태. 필요 생기면 재개.
 

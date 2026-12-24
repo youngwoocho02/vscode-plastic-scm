@@ -17,6 +17,7 @@ VS Code의 **소스 제어**에서 Unity Version Control(Plastic SCM)의 변경 
 Plastic 작업 폴더를 열고 **소스 제어**를 선택합니다. 확장은 시스템 경로에서 `cm`을 찾습니다. 다른 위치에 있다면 `plasticDiff.cmPath`에 실행 파일 경로를 지정합니다.
 
 - **View All Changes (Multi Diff)**로 변경 파일을 한 번에 엽니다. 검토한 파일은 접고 다음 파일로 넘어갈 수 있습니다.
+- 이미지를 선택하면 수정 전후 그림을 나란히 표시합니다. 추가하거나 삭제한 이미지는 그림 한 장으로 열립니다. **View All Changes** 목록에는 그림이 표시되지 않으며, 수정한 이미지는 **Open Diff**를 눌러 비교합니다.
 - **Filter Changes…**로 목록을 좁힙니다. 기본으로 숨겨지는 Unity `.meta` 파일과 내용이 그대로인 이동 파일은 각각 `plasticDiff.hideMetaFiles`, `plasticDiff.hidePureRenames`를 끄면 표시됩니다.
 - 목록은 기본 10초마다 갱신됩니다. `plasticDiff.autoRefreshInterval`에 밀리초 단위로 주기를 지정하거나, 직접 갱신하려면 `0`을 입력합니다. 파일 내용은 비교 화면을 열 때 읽습니다.
 
